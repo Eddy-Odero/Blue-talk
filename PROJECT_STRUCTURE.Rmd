@@ -40,7 +40,7 @@ blue-talk/
 │   │   └── node.go          # Node struct, ID, listen/dial logic
 │   ├── message/
 │   │   └── message.go       # Message struct + encode/decode
-│   ├── discovery/           # (later) UDP broadcast / mDNS
+│   ├── discovery/           # UDP multicast peer announcements
 │   ├── routing/             # (later) routing table + algorithms
 │   ├── transport/           # (later) Bluetooth / Wi-Fi transports
 │   ├── crypto/              # (later) TLS + public-key encryption
@@ -55,7 +55,7 @@ blue-talk/
 | Core language     | Go                               | Networking, concurrency, servers       |
 | Node runtime      | Go application                   | Every device becomes a node            |
 | Messaging         | TCP (initial)                    | Easy to understand and debug           |
-| Discovery         | UDP broadcast / mDNS (initial)   | Find nearby nodes                      |
+| Discovery         | UDP multicast (initial)           | Find nearby nodes                      |
 | Mesh routing      | Custom routing protocol          | Main learning/project challenge        |
 | Bluetooth         | BLE                              | Nearby-device communication            |
 | Local networking  | Wi-Fi / Wi-Fi Direct              | Faster communication                   |
@@ -109,7 +109,7 @@ stages <- data.frame(
   Focus = c(
     "Go networking fundamentals",
     "Two-node TCP messaging",
-    "Automatic discovery (UDP broadcast / mDNS)",
+    "Automatic discovery (UDP multicast)",
     "Three+ node network",
     "Routing (flooding -> smarter algorithms)",
     "Store & forward for offline peers",
@@ -124,10 +124,9 @@ knitr::kable(stages)
 
 ## Current status
 
-Stage 2: persistent two-node TCP messaging over a shared JSON `Message`
-format, with concurrent peer handling and graceful listener shutdown. No
-discovery, routing, Bluetooth, or encryption yet — deliberately kept minimal
-until the basic node-to-node link works.
+Stage 3: persistent TCP messaging over a shared JSON `Message` format, with
+concurrent peer handling, graceful listener shutdown, and local UDP multicast
+peer discovery. Routing, Bluetooth, and encryption are not implemented yet.
 
 ## Development environment
 
