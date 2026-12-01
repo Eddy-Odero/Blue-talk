@@ -1,10 +1,13 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
 
+	"Blue-talk/internal/message"
 	"Blue-talk/internal/node"
 )
 
@@ -28,7 +31,7 @@ func main() {
 func printUsage() {
 	fmt.Println("Usage:")
 	fmt.Println("  blue-talk listen --address <host:port> --id <node-id>")
-	fmt.Println("  blue-talk dial --address <host:port> --id <message-id> --source <node-id> --destination <node-id> [--payload <text>]")
+	fmt.Println("  blue-talk dial --address <host:port> --id <message-id> --source <node-id> --destination <node-id> [--payload <text>] [--count <n>]")
 }
 
 func runListen(args []string) {
@@ -44,15 +47,15 @@ func runListen(args []string) {
 	}
 	defer n.Close()
 
-	fmt.Printf("Listening on %s as %s\n", (*address), n.ID)
-	incoming, ack, err := n.AcceptOne()
-	if err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	fmt.Printf("Listening on %s as %s (Ctrl+C to stop)\n", n.Listener.Addr(), n.ID)
+	if err := n.Serve(ctx, func(incoming message.Message) {
+		fmt.Printf("Received: %+v\n", incoming)
+	}); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-
-	fmt.Printf("Received: %+v\n", incoming)
-	fmt.Printf("Sent acknowledgement: %+v\n", ack)
 }
 
 func runDial(args []string) {
@@ -62,13 +65,28 @@ func runDial(args []string) {
 	source := fs.String("source", "node-b", "source node ID")
 	destination := fs.String("destination", "node-a", "destination node ID")
 	payload := fs.String("payload", "Hello!", "message payload")
+	count := fs.Int("count", 1, "number of messages to send on the persistent connection")
 	fs.Parse(args)
+	if *count < 1 {
+		fmt.Fprintln(os.Stderr, "--count must be at least 1")
+		os.Exit(2)
+	}
 
-	ack, err := node.Dial(*address, *source, *destination, *id, *payload)
+	peer, ack, err := node.Connect(*address, *source, *destination, *id, *payload)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+	defer peer.Close()
+	fmt.Printf("Received handshake acknowledgement: %+v\n", ack)
 
-	fmt.Printf("Received acknowledgement: %+v\n", ack)
+	for i := 1; i < *count; i++ {
+		msgID := fmt.Sprintf("%s-%d", *id, i+1)
+		ack, err := peer.Send(message.Message{ID: msgID, Payload: *payload})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Printf("Received acknowledgement: %+v\n", ack)
+	}
 }

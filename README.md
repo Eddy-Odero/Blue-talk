@@ -32,17 +32,22 @@ development roadmap.
 
 ## Getting started
 
-Start a listener in one terminal:
+Start a listener in one terminal. It accepts multiple peers and stays running
+until you press Ctrl+C:
 
 ```bash
 go run ./cmd/node listen --address 127.0.0.1:7000 --id node-a
 ```
 
-Dial it from a second terminal:
+Connect from a second terminal and send three messages over the same TCP
+connection (the handshake payload is the first message):
 
 ```bash
-go run ./cmd/node dial --address 127.0.0.1:7000 --id hello-1 --source node-b --destination node-a --payload "Hello!"
+go run ./cmd/node dial --address 127.0.0.1:7000 --id hello-1 --source node-b --destination node-a --payload "Hello!" --count 3
 ```
+
+The listener prints each received message; the dialer prints an acknowledgement
+for every message. `--count` defaults to `1`.
 
 ## License
 
