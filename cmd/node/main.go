@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/signal"
 
+	"Blue-talk/internal/discovery"
 	"Blue-talk/internal/message"
 	"Blue-talk/internal/node"
 )
@@ -30,7 +31,7 @@ func main() {
 
 func printUsage() {
 	fmt.Println("Usage:")
-	fmt.Println("  blue-talk listen --address <host:port> --id <node-id>")
+	fmt.Println("  blue-talk listen --address <host:port> --id <node-id> [--advertise <ip:port>] [--no-discovery]")
 	fmt.Println("  blue-talk dial --address <host:port> --id <message-id> --source <node-id> --destination <node-id> [--payload <text>] [--count <n>]")
 }
 
@@ -38,6 +39,8 @@ func runListen(args []string) {
 	fs := flag.NewFlagSet("listen", flag.ExitOnError)
 	address := fs.String("address", "127.0.0.1:7000", "TCP address to listen on")
 	id := fs.String("id", "node-a", "node ID")
+	advertise := fs.String("advertise", "", "TCP address to advertise to discovered peers")
+	noDiscovery := fs.Bool("no-discovery", false, "disable UDP peer discovery")
 	fs.Parse(args)
 
 	n, err := node.Listen(*address, *id)
@@ -50,9 +53,52 @@ func runListen(args []string) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	fmt.Printf("Listening on %s as %s (Ctrl+C to stop)\n", n.Listener.Addr(), n.ID)
-	if err := n.Serve(ctx, func(incoming message.Message) {
-		fmt.Printf("Received: %+v\n", incoming)
-	}); err != nil {
+
+	var discoveryService *discovery.Service
+	if !*noDiscovery {
+		advertiseAddress, err := discovery.AdvertiseAddress(n.Listener.Addr(), *advertise)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		discoveryService, err = discovery.Start(ctx, discovery.Peer{ID: n.ID, Address: advertiseAddress}, func(peer discovery.Peer) {
+			fmt.Printf("Discovered peer: %s at %s\n", peer.ID, peer.Address)
+		})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		defer discoveryService.Close()
+		fmt.Printf("Discovering local peers; advertising %s\n", advertiseAddress)
+	}
+
+	serveErrors := make(chan error, 1)
+	go func() {
+		serveErrors <- n.Serve(ctx, func(incoming message.Message) {
+			fmt.Printf("Received: %+v\n", incoming)
+		})
+	}()
+
+	if discoveryService != nil {
+		select {
+		case err := <-serveErrors:
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+		case <-discoveryService.Done():
+			if err := discoveryService.Err(); err != nil {
+				stop()
+				<-serveErrors
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			<-serveErrors
+		}
+		return
+	}
+
+	if err := <-serveErrors; err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
