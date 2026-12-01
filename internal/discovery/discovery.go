@@ -32,6 +32,7 @@ type announcement struct {
 
 type Service struct {
 	conn   *net.UDPConn
+	sender *net.UDPConn
 	local  Peer
 	onPeer func(Peer)
 	done   chan struct{}
@@ -86,7 +87,13 @@ func Start(ctx context.Context, local Peer, onPeer func(Peer)) (*Service, error)
 	if err != nil {
 		return nil, fmt.Errorf("resolve discovery multicast address: %w", err)
 	}
-	conn, err := net.ListenMulticastUDP("udp4", nil, group)
+	host, _, _ := net.SplitHostPort(local.Address)
+	localIP := net.ParseIP(host).To4()
+	iface, err := interfaceForIP(localIP)
+	if err != nil {
+		return nil, fmt.Errorf("find discovery network interface: %w", err)
+	}
+	conn, err := net.ListenMulticastUDP("udp4", iface, group)
 	if err != nil {
 		return nil, fmt.Errorf("listen for UDP peer discovery: %w", err)
 	}
@@ -94,24 +101,40 @@ func Start(ctx context.Context, local Peer, onPeer func(Peer)) (*Service, error)
 		_ = conn.Close()
 		return nil, fmt.Errorf("set discovery read buffer: %w", err)
 	}
+	var senderAddress *net.UDPAddr
+	if iface != nil {
+		senderAddress = &net.UDPAddr{IP: localIP}
+	}
+	sender, err := net.DialUDP("udp4", senderAddress, group)
+	if err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("open UDP discovery sender: %w", err)
+	}
+	if err := enableMulticastLoopback(sender); err != nil {
+		_ = conn.Close()
+		_ = sender.Close()
+		return nil, fmt.Errorf("enable local UDP discovery loopback: %w", err)
+	}
 
 	service := &Service{
 		conn:   conn,
+		sender: sender,
 		local:  local,
 		onPeer: onPeer,
 		done:   make(chan struct{}),
 	}
-	go service.run(ctx, group)
+	go service.run(ctx)
 	return service, nil
 }
 
-func (s *Service) run(ctx context.Context, group *net.UDPAddr) {
-	s.err = s.runLoop(ctx, group)
+func (s *Service) run(ctx context.Context) {
+	s.err = s.runLoop(ctx)
 	_ = s.conn.Close()
+	_ = s.sender.Close()
 	close(s.done)
 }
 
-func (s *Service) runLoop(ctx context.Context, group *net.UDPAddr) error {
+func (s *Service) runLoop(ctx context.Context) error {
 	packet, err := json.Marshal(announcement{
 		Version: announcementVersion,
 		ID:      s.local.ID,
@@ -121,7 +144,7 @@ func (s *Service) runLoop(ctx context.Context, group *net.UDPAddr) error {
 		return fmt.Errorf("encode discovery announcement: %w", err)
 	}
 
-	if _, err := s.conn.WriteToUDP(packet, group); err != nil {
+	if _, err := s.sender.Write(packet); err != nil {
 		return fmt.Errorf("send discovery announcement: %w", err)
 	}
 	ticker := time.NewTicker(announcementInterval)
@@ -144,7 +167,7 @@ func (s *Service) runLoop(ctx context.Context, group *net.UDPAddr) error {
 				case <-ctx.Done():
 					return nil
 				case <-ticker.C:
-					if _, err := s.conn.WriteToUDP(packet, group); err != nil {
+					if _, err := s.sender.Write(packet); err != nil {
 						return fmt.Errorf("send discovery announcement: %w", err)
 					}
 				default:
@@ -167,7 +190,7 @@ func (s *Service) runLoop(ctx context.Context, group *net.UDPAddr) error {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			if _, err := s.conn.WriteToUDP(packet, group); err != nil {
+			if _, err := s.sender.Write(packet); err != nil {
 				return fmt.Errorf("send discovery announcement: %w", err)
 			}
 		default:
@@ -226,7 +249,47 @@ func validateAddress(address string) error {
 	return nil
 }
 
+func interfaceForIP(ip net.IP) (*net.Interface, error) {
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		return nil, err
+	}
+	for i := range interfaces {
+		addresses, err := interfaces[i].Addrs()
+		if err != nil {
+			continue
+		}
+		for _, address := range addresses {
+			var candidate net.IP
+			switch value := address.(type) {
+			case *net.IPNet:
+				candidate = value.IP
+			case *net.IPAddr:
+				candidate = value.IP
+			}
+			if candidate.To4() != nil && candidate.Equal(ip) {
+				return &interfaces[i], nil
+			}
+		}
+	}
+	return nil, nil
+}
+
 func localIPv4() (net.IP, error) {
+	route, err := net.DialUDP("udp4", nil, &net.UDPAddr{
+		IP:   net.IPv4(192, 0, 2, 1),
+		Port: 9,
+	})
+	if err == nil {
+		defer route.Close()
+		if addr, ok := route.LocalAddr().(*net.UDPAddr); ok {
+			ip := addr.IP.To4()
+			if ip != nil && !ip.IsUnspecified() && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() {
+				return ip, nil
+			}
+		}
+	}
+
 	interfaces, err := net.Interfaces()
 	if err != nil {
 		return nil, fmt.Errorf("list network interfaces: %w", err)
