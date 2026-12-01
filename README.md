@@ -20,7 +20,8 @@ that isn't directly reachable, similar in spirit to a mesh network.
 ## Status
 
 Early development. Currently working through the foundational networking stages
-before adding Bluetooth/Wi-Fi transports.
+with persistent TCP messaging and local UDP peer discovery. Bluetooth/Wi-Fi
+transports are not implemented yet.
 
 See `PROJECT_STRUCTURE.Rmd` for the full technical breakdown, stack, and
 development roadmap.
@@ -32,22 +33,33 @@ development roadmap.
 
 ## Getting started
 
-Start a listener in one terminal. It accepts multiple peers and stays running
-until you press Ctrl+C:
+Start a listener in one terminal. It accepts multiple peers, advertises itself
+over local UDP multicast, and stays running until you press Ctrl+C:
 
 ```bash
 go run ./cmd/node listen --address 127.0.0.1:7000 --id node-a
 ```
 
-Connect from a second terminal and send three messages over the same TCP
-connection (the handshake payload is the first message):
+Start a second listener on the same computer, using a different TCP port:
+
+```bash
+go run ./cmd/node listen --address 127.0.0.1:7001 --id node-b
+```
+
+Each listener should print a `Discovered peer` line for the other node within a
+few seconds. To test messaging after discovery, connect to the displayed TCP
+address:
 
 ```bash
 go run ./cmd/node dial --address 127.0.0.1:7000 --id hello-1 --source node-b --destination node-a --payload "Hello!" --count 3
 ```
 
 The listener prints each received message; the dialer prints an acknowledgement
-for every message. `--count` defaults to `1`.
+for every message. `--count` defaults to `1`. For two computers on the same
+LAN, bind the listener to `0.0.0.0:7000`; discovery advertises a local IPv4
+address automatically. Use `--advertise <ip:port>` to override it when needed,
+or `--no-discovery` to disable discovery. The peers must be on a LAN that
+allows UDP multicast traffic on port `47777`.
 
 ## License
 
