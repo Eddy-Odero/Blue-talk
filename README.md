@@ -32,8 +32,17 @@ development roadmap.
 
 ## Getting started
 
-Coming soon — the first working piece is a two-node TCP handshake using a
-shared JSON message format.
+Start a listener in one terminal:
+
+```bash
+go run ./cmd/node listen --address 127.0.0.1:7000 --id node-a
+```
+
+Dial it from a second terminal:
+
+```bash
+go run ./cmd/node dial --address 127.0.0.1:7000 --id hello-1 --source node-b --destination node-a --payload "Hello!"
+```
 
 ## License
 
