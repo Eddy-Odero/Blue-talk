@@ -124,9 +124,10 @@ knitr::kable(stages)
 
 ## Current status
 
-Working through Stage 1 + 2: a two-node TCP handshake exchanging a shared
-JSON `Message` struct. No discovery, routing, Bluetooth, or encryption yet —
-deliberately kept minimal until the basic node-to-node link works.
+Stage 2: persistent two-node TCP messaging over a shared JSON `Message`
+format, with concurrent peer handling and graceful listener shutdown. No
+discovery, routing, Bluetooth, or encryption yet — deliberately kept minimal
+until the basic node-to-node link works.
 
 ## Development environment
 
