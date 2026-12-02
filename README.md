@@ -19,9 +19,10 @@ that isn't directly reachable, similar in spirit to a mesh network.
 
 ## Status
 
-Stage 4 foundation: persistent TCP messaging, local UDP peer discovery, and
-basic flooding relay with hop limits and duplicate suppression for explicitly
-configured neighbors. Bluetooth/Wi-Fi transports are not implemented yet.
+Stage 5 foundation: persistent TCP messaging, local UDP peer discovery, and
+next-hop routing with TTL limits and duplicate suppression. Routes are
+configured explicitly; automatic route learning and Bluetooth/Wi-Fi transports
+are not implemented yet.
 
 See `PROJECT_STRUCTURE.Rmd` for the full technical breakdown, stack, and
 development roadmap.
@@ -61,32 +62,39 @@ address automatically. Use `--advertise <ip:port>` to override it when needed,
 or `--no-discovery` to disable discovery. The peers must be on a LAN that
 allows UDP multicast traffic on port `47777`.
 
-### Three-node relay test
+### Multi-hop next-hop routing test
 
-Start the destination node in terminal 1:
-
-```bash
-go run ./cmd/node listen --address 127.0.0.1:7002 --id node-c --no-discovery
-```
-
-Start the relay in terminal 2 and configure its neighbor:
+Start the destination node C in terminal 1:
 
 ```bash
-go run ./cmd/node listen --address 127.0.0.1:7001 --id node-b --no-discovery --peer node-c=127.0.0.1:7002
+go run ./cmd/node listen --address 127.0.0.1:7003 --id node-c --no-discovery
 ```
 
-Send from node A through node B to node C in terminal 3:
+Start relay D in terminal 2 with a direct route to C:
+
+```bash
+go run ./cmd/node listen --address 127.0.0.1:7002 --id node-d --no-discovery --peer node-c=127.0.0.1:7003
+```
+
+Start node B in terminal 3 and configure node D as the next hop to C:
+
+```bash
+go run ./cmd/node listen --address 127.0.0.1:7001 --id node-b --no-discovery --peer node-d=127.0.0.1:7002 --route node-c=node-d
+```
+
+Send from node A through B and D to C in terminal 4:
 
 ```bash
 go run ./cmd/node dial --address 127.0.0.1:7001 --id hello-c --source node-a --destination node-c --payload "Hello through node B!" --count 3
 ```
 
-Node C should print all three messages. Node B forwards messages to configured
-neighbors, decrements TTL at each hop, and suppresses duplicates by source and
-message ID. Peer discovery reports neighbors but does not automatically add
-them to the routing table yet; configure relay neighbors with repeatable
-`--peer id=host:port` flags. For a physical three-device test, replace loopback
-addresses with each device's LAN IPv4 address and ensure TCP is reachable.
+Node C should print all three messages with TTL decremented at each relay. Each
+node forwards only to the route selected for the destination; direct neighbors
+are used automatically, and non-direct destinations require a
+`--route destination=next-hop` entry. If no route exists, the message is not
+broadcast to other peers. Peer discovery does not automatically populate the
+routing table yet. For a physical device test, replace loopback addresses with
+each device's LAN IPv4 address and ensure TCP is reachable.
 
 ## License
 

@@ -84,6 +84,24 @@ func TestRouterRequiresRouteToForward(t *testing.T) {
 	}
 }
 
+func TestAddRouteRequiresConfiguredNextHop(t *testing.T) {
+	router, err := New("node-b", nil)
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	defer router.Close()
+
+	if err := router.AddRoute("node-c", "node-d"); err == nil {
+		t.Fatal("AddRoute() succeeded for an unconfigured next hop")
+	}
+	if err := router.AddPeer("node-d", "127.0.0.1:7000"); err != nil {
+		t.Fatalf("AddPeer() error = %v", err)
+	}
+	if err := router.AddRoute("node-c", "node-d"); err != nil {
+		t.Fatalf("AddRoute() with configured next hop error = %v", err)
+	}
+}
+
 func TestRouterSerializesConcurrentForwardsToSamePeer(t *testing.T) {
 	delivered := make(chan message.Message, 4)
 	nodeC := startRoutedNode(t, "node-c", delivered)
@@ -150,6 +168,47 @@ func TestRouterSerializesConcurrentForwardsToSamePeer(t *testing.T) {
 	}
 }
 
+func TestRouterUsesConfiguredNextHopInsteadOfOtherPeers(t *testing.T) {
+	delivered := make(chan message.Message, 1)
+	nodeC := startRoutedNode(t, "node-c", delivered)
+	nodeD := startRoutedNode(t, "node-d", nil)
+	if err := nodeD.router.AddPeer("node-c", nodeC.node.Listener.Addr().String()); err != nil {
+		t.Fatalf("node-d AddPeer() error = %v", err)
+	}
+
+	nodeX, observedAtX := startObservingNode(t, "node-x")
+	nodeB := startRoutedNode(t, "node-b", nil)
+	if err := nodeB.router.AddPeer("node-d", nodeD.node.Listener.Addr().String()); err != nil {
+		t.Fatalf("node-b AddPeer(node-d) error = %v", err)
+	}
+	if err := nodeB.router.AddPeer("node-x", nodeX.Listener.Addr().String()); err != nil {
+		t.Fatalf("node-b AddPeer(node-x) error = %v", err)
+	}
+	if err := nodeB.router.AddRoute("node-c", "node-d"); err != nil {
+		t.Fatalf("node-b AddRoute() error = %v", err)
+	}
+
+	client, _, err := node.Connect(nodeB.node.Listener.Addr().String(), "node-a", "node-c", "routed-message", "take the configured path")
+	if err != nil {
+		t.Fatalf("Connect() error = %v", err)
+	}
+	defer client.Close()
+
+	select {
+	case got := <-delivered:
+		if got.ID != "routed-message" || got.TTL != 6 {
+			t.Fatalf("message at node-c = %+v, want TTL 6 after two relays", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("configured route did not deliver message to node-c")
+	}
+	select {
+	case got := <-observedAtX:
+		t.Fatalf("unselected peer node-x received message: %+v", got)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
 func TestRouterDeliversEmptyHandshakePayload(t *testing.T) {
 	delivered := make(chan message.Message, 1)
 	router, err := New("node-b", func(msg message.Message) {
@@ -189,6 +248,19 @@ func TestParsePeer(t *testing.T) {
 	}
 	if _, _, err := ParsePeer("node-c=not-an-address"); err == nil {
 		t.Fatal("ParsePeer() error = nil for invalid address")
+	}
+}
+
+func TestParseRoute(t *testing.T) {
+	destination, nextHop, err := ParseRoute("node-c=node-d")
+	if err != nil {
+		t.Fatalf("ParseRoute() error = %v", err)
+	}
+	if destination != "node-c" || nextHop != "node-d" {
+		t.Fatalf("ParseRoute() = %q, %q", destination, nextHop)
+	}
+	if _, _, err := ParseRoute("node-c="); err == nil {
+		t.Fatal("ParseRoute() error = nil for empty next hop")
 	}
 }
 
@@ -237,6 +309,37 @@ func startRoutedNode(t *testing.T, id string, delivered chan<- message.Message) 
 		}
 	})
 	return result
+}
+
+func startObservingNode(t *testing.T, id string) (*node.Node, <-chan message.Message) {
+	t.Helper()
+	n, err := node.Listen("127.0.0.1:0", id)
+	if err != nil {
+		t.Fatalf("Listen() error = %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	observed := make(chan message.Message, 4)
+	done := make(chan error, 1)
+	go func() {
+		done <- n.ServeFrom(ctx, func(_ string, msg message.Message) {
+			if msg.Type == node.MessageType {
+				observed <- msg
+			}
+		})
+	}()
+	t.Cleanup(func() {
+		cancel()
+		_ = n.Close()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("ServeFrom() observer error = %v", err)
+			}
+		case <-time.After(time.Second):
+			t.Error("observer node did not stop during cleanup")
+		}
+	})
+	return n, observed
 }
 
 func TestRouterRejectsSelfPeer(t *testing.T) {

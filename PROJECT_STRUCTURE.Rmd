@@ -41,7 +41,7 @@ blue-talk/
 │   ├── message/
 │   │   └── message.go       # Message struct + encode/decode
 │   ├── discovery/           # UDP multicast peer announcements
-│   ├── routing/             # flooding relay, hop limits, deduplication
+│   ├── routing/             # next-hop routing, hop limits, deduplication
 │   ├── transport/           # (later) Bluetooth / Wi-Fi transports
 │   ├── crypto/              # (later) TLS + public-key encryption
 │   └── storage/             # (later) SQLite persistence
@@ -56,7 +56,7 @@ blue-talk/
 | Node runtime      | Go application                   | Every device becomes a node            |
 | Messaging         | TCP (initial)                    | Easy to understand and debug           |
 | Discovery         | UDP multicast (initial)           | Find nearby nodes                      |
-| Mesh routing      | Custom routing protocol          | Main learning/project challenge        |
+| Mesh routing      | Configured next-hop table        | Target messages without flooding       |
 | Bluetooth         | BLE                              | Nearby-device communication            |
 | Local networking  | Wi-Fi / Wi-Fi Direct              | Faster communication                   |
 | File transfer     | TCP/HTTP (initial), chunked      | Reliable large transfers               |
@@ -111,7 +111,7 @@ stages <- data.frame(
     "Two-node TCP messaging",
     "Automatic discovery (UDP multicast)",
     "Three+ node network",
-    "Routing (flooding -> smarter algorithms)",
+    "Next-hop routing table",
     "Store & forward for offline peers",
     "Chunked file transfer",
     "End-to-end encryption",
@@ -124,10 +124,10 @@ knitr::kable(stages)
 
 ## Current status
 
-Stage 4: persistent TCP messaging over a shared JSON `Message` format, local
-UDP multicast peer discovery, and basic flooding between explicitly
-configured neighbors with TTL decrement and message-ID deduplication. Smarter
-routing, Bluetooth, and encryption are not implemented yet.
+Stage 5: persistent TCP messaging over a shared JSON `Message` format, local
+UDP multicast peer discovery, and configured next-hop routing with TTL
+decrement and message-ID deduplication. Automatic route learning, Bluetooth,
+and encryption are not implemented yet.
 
 ## Development environment
 

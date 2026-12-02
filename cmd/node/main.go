@@ -33,7 +33,7 @@ func main() {
 
 func printUsage() {
 	fmt.Println("Usage:")
-	fmt.Println("  blue-talk listen --address <host:port> --id <node-id> [--advertise <ip:port>] [--no-discovery] [--peer <id=host:port>]")
+	fmt.Println("  blue-talk listen --address <host:port> --id <node-id> [--advertise <ip:port>] [--no-discovery] [--peer <id=host:port>] [--route <destination=next-hop>]")
 	fmt.Println("  blue-talk dial --address <host:port> --id <message-id> --source <node-id> --destination <node-id> [--payload <text>] [--count <n>]")
 }
 
@@ -48,6 +48,17 @@ func (p *peerFlags) Set(value string) error {
 	return nil
 }
 
+type routeFlags []string
+
+func (r *routeFlags) String() string {
+	return strings.Join(*r, ",")
+}
+
+func (r *routeFlags) Set(value string) error {
+	*r = append(*r, value)
+	return nil
+}
+
 func runListen(args []string) {
 	fs := flag.NewFlagSet("listen", flag.ExitOnError)
 	address := fs.String("address", "127.0.0.1:7000", "TCP address to listen on")
@@ -56,6 +67,8 @@ func runListen(args []string) {
 	noDiscovery := fs.Bool("no-discovery", false, "disable UDP peer discovery")
 	var peers peerFlags
 	fs.Var(&peers, "peer", "configured neighbor in id=host:port format; repeat for multiple peers")
+	var routes routeFlags
+	fs.Var(&routes, "route", "next hop in destination=peer-id format; repeat for multiple routes")
 	fs.Parse(args)
 
 	n, err := node.Listen(*address, *id)
@@ -80,6 +93,17 @@ func runListen(args []string) {
 			os.Exit(2)
 		}
 		if err := router.AddPeer(peerID, peerAddress); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+	}
+	for _, routeSpec := range routes {
+		destination, nextHop, err := routing.ParseRoute(routeSpec)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		if err := router.AddRoute(destination, nextHop); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(2)
 		}
