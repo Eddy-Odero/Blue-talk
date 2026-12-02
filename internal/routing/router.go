@@ -27,14 +27,15 @@ type peerRoute struct {
 	peer    *node.Peer
 }
 
-// Router forwards messages to all configured peers except the peer that sent
-// the message. Message IDs and TTL bound repeated forwarding through loops.
+// Router forwards messages to the configured next hop for their destination.
+// Message IDs suppress duplicates and TTL bounds routes that contain loops.
 type Router struct {
 	id      string
 	deliver func(message.Message)
 
 	mu       sync.Mutex
 	peers    map[string]*peerRoute
+	routes   map[string]string
 	seen     map[string]time.Time
 	sequence atomic.Uint64
 	closed   bool
@@ -48,11 +49,12 @@ func New(id string, deliver func(message.Message)) (*Router, error) {
 		id:      id,
 		deliver: deliver,
 		peers:   make(map[string]*peerRoute),
+		routes:  make(map[string]string),
 		seen:    make(map[string]time.Time),
 	}, nil
 }
 
-// AddPeer registers a configured neighbor for flooding. Addresses must be
+// AddPeer registers a direct neighbor. Addresses must be
 // host:port pairs; the connection is opened only when a message is forwarded.
 func (r *Router) AddPeer(id, address string) error {
 	if strings.TrimSpace(id) == "" {
@@ -83,9 +85,31 @@ func (r *Router) AddPeer(id, address string) error {
 	return nil
 }
 
-// Handle delivers messages addressed to this node or floods them to configured
-// neighbors. fromPeer is the connected neighbor ID, not the original message
-// source, so relayed messages can avoid immediately traveling back.
+// AddRoute configures the next hop to use for a destination that is not
+// directly connected. The next hop must already be registered with AddPeer.
+func (r *Router) AddRoute(destination, nextHop string) error {
+	if strings.TrimSpace(destination) == "" {
+		return errors.New("route destination cannot be empty")
+	}
+	if destination == r.id {
+		return errors.New("a node cannot add a route to itself")
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return errors.New("router is closed")
+	}
+	if _, ok := r.peers[nextHop]; !ok {
+		return fmt.Errorf("route next hop %q is not a configured peer", nextHop)
+	}
+	r.routes[destination] = nextHop
+	return nil
+}
+
+// Handle delivers messages addressed to this node or forwards each message to
+// its selected next hop. fromPeer is the connected neighbor ID, not the original
+// message source, which lets the router detect routes pointing back to sender.
 func (r *Router) Handle(fromPeer string, incoming message.Message) error {
 	if incoming.Type != node.HandshakeType && incoming.Type != node.MessageType {
 		return nil
@@ -115,40 +139,35 @@ func (r *Router) Handle(fromPeer string, incoming message.Message) error {
 		r.mu.Unlock()
 		return errors.New("router is closed")
 	}
-	routes := make([]struct {
-		id    string
-		route *peerRoute
-	}, 0, len(r.peers))
-	for id, route := range r.peers {
-		if id != fromPeer {
-			routes = append(routes, struct {
-				id    string
-				route *peerRoute
-			}{id: id, route: route})
+	nextHop := r.routes[incoming.Destination]
+	if nextHop == "" {
+		if _, directlyConnected := r.peers[incoming.Destination]; directlyConnected {
+			nextHop = incoming.Destination
 		}
 	}
-	r.mu.Unlock()
-
-	if len(routes) == 0 {
+	if nextHop == "" {
+		r.mu.Unlock()
 		return fmt.Errorf("%w: %s", ErrNoRoute, incoming.Destination)
 	}
+	if nextHop == fromPeer {
+		r.mu.Unlock()
+		return fmt.Errorf("route to %s points back to incoming peer %s", incoming.Destination, fromPeer)
+	}
+	route := r.peers[nextHop]
+	r.mu.Unlock()
 
 	forwarded := incoming
 	forwarded.Type = node.MessageType
 	forwarded.TTL--
-	var sendErrors []error
-	for _, next := range routes {
-		peer, err := r.connection(next.id, next.route)
-		if err != nil {
-			sendErrors = append(sendErrors, fmt.Errorf("connect to peer %s: %w", next.id, err))
-			continue
-		}
-		if _, err := peer.Send(forwarded); err != nil {
-			r.dropConnection(next.id, next.route, peer)
-			sendErrors = append(sendErrors, fmt.Errorf("forward through peer %s: %w", next.id, err))
-		}
+	peer, err := r.connection(nextHop, route)
+	if err != nil {
+		return fmt.Errorf("connect to next hop %s: %w", nextHop, err)
 	}
-	return errors.Join(sendErrors...)
+	if _, err := peer.Send(forwarded); err != nil {
+		r.dropConnection(nextHop, route, peer)
+		return fmt.Errorf("forward through next hop %s: %w", nextHop, err)
+	}
+	return nil
 }
 
 func (r *Router) dropConnection(id string, route *peerRoute, peer *node.Peer) {
@@ -249,4 +268,15 @@ func ParsePeer(value string) (id, address string, err error) {
 		return "", "", fmt.Errorf("invalid peer port in %q", address)
 	}
 	return id, address, nil
+}
+
+func ParseRoute(value string) (destination, nextHop string, err error) {
+	destination, nextHop, ok := strings.Cut(value, "=")
+	if !ok {
+		return "", "", errors.New("route must use destination=next-hop format")
+	}
+	if strings.TrimSpace(destination) == "" || strings.TrimSpace(nextHop) == "" {
+		return "", "", errors.New("route destination and next hop cannot be empty")
+	}
+	return destination, nextHop, nil
 }
