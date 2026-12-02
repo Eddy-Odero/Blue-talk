@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 
 	"Blue-talk/internal/discovery"
 	"Blue-talk/internal/message"
 	"Blue-talk/internal/node"
+	"Blue-talk/internal/routing"
 )
 
 func main() {
@@ -31,8 +33,19 @@ func main() {
 
 func printUsage() {
 	fmt.Println("Usage:")
-	fmt.Println("  blue-talk listen --address <host:port> --id <node-id> [--advertise <ip:port>] [--no-discovery]")
+	fmt.Println("  blue-talk listen --address <host:port> --id <node-id> [--advertise <ip:port>] [--no-discovery] [--peer <id=host:port>]")
 	fmt.Println("  blue-talk dial --address <host:port> --id <message-id> --source <node-id> --destination <node-id> [--payload <text>] [--count <n>]")
+}
+
+type peerFlags []string
+
+func (p *peerFlags) String() string {
+	return strings.Join(*p, ",")
+}
+
+func (p *peerFlags) Set(value string) error {
+	*p = append(*p, value)
+	return nil
 }
 
 func runListen(args []string) {
@@ -41,6 +54,8 @@ func runListen(args []string) {
 	id := fs.String("id", "node-a", "node ID")
 	advertise := fs.String("advertise", "", "TCP address to advertise to discovered peers")
 	noDiscovery := fs.Bool("no-discovery", false, "disable UDP peer discovery")
+	var peers peerFlags
+	fs.Var(&peers, "peer", "configured neighbor in id=host:port format; repeat for multiple peers")
 	fs.Parse(args)
 
 	n, err := node.Listen(*address, *id)
@@ -49,6 +64,26 @@ func runListen(args []string) {
 		os.Exit(1)
 	}
 	defer n.Close()
+
+	router, err := routing.New(n.ID, func(incoming message.Message) {
+		fmt.Printf("Received: %+v\n", incoming)
+	})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	defer router.Close()
+	for _, peerSpec := range peers {
+		peerID, peerAddress, err := routing.ParsePeer(peerSpec)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		if err := router.AddPeer(peerID, peerAddress); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
@@ -74,8 +109,10 @@ func runListen(args []string) {
 
 	serveErrors := make(chan error, 1)
 	go func() {
-		serveErrors <- n.Serve(ctx, func(incoming message.Message) {
-			fmt.Printf("Received: %+v\n", incoming)
+		serveErrors <- n.ServeFrom(ctx, func(fromPeer string, incoming message.Message) {
+			if err := router.Handle(fromPeer, incoming); err != nil {
+				fmt.Fprintf(os.Stderr, "Routing message %s from %s: %v\n", incoming.ID, fromPeer, err)
+			}
 		})
 	}()
 
