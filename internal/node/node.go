@@ -71,6 +71,17 @@ func (n *Node) AcceptOne() (message.Message, message.Message, error) {
 // Serve accepts peers until ctx is cancelled. Each connection is handled
 // independently and remains open until its peer disconnects or ctx is cancelled.
 func (n *Node) Serve(ctx context.Context, onMessage func(message.Message)) error {
+	return n.ServeFrom(ctx, func(_ string, msg message.Message) {
+		if onMessage != nil {
+			onMessage(msg)
+		}
+	})
+}
+
+// ServeFrom accepts peers and reports both the connected peer ID and each
+// message. The peer ID comes from the connection handshake, not the message
+// source, which can remain the original sender when messages are relayed.
+func (n *Node) ServeFrom(ctx context.Context, onMessage func(peerID string, msg message.Message)) error {
 	var connections sync.Map
 	var handlers sync.WaitGroup
 	done := make(chan struct{})
@@ -117,20 +128,21 @@ func (n *Node) Serve(ctx context.Context, onMessage func(message.Message)) error
 	}
 }
 
-func servePeer(conn net.Conn, nodeID string, onMessage func(message.Message)) {
+func servePeer(conn net.Conn, nodeID string, onMessage func(peerID string, msg message.Message)) {
 	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
 	decoder := json.NewDecoder(conn)
 	var incoming message.Message
 	if err := decoder.Decode(&incoming); err != nil || incoming.Type != HandshakeType {
 		return
 	}
+	peerID := incoming.Source
 	ack := acknowledgement(nodeID, incoming)
 	if message.Encode(conn, ack) != nil {
 		return
 	}
 	_ = conn.SetDeadline(time.Time{})
 	if onMessage != nil {
-		onMessage(incoming)
+		onMessage(peerID, incoming)
 	}
 
 	for {
@@ -141,7 +153,7 @@ func servePeer(conn net.Conn, nodeID string, onMessage func(message.Message)) {
 			return
 		}
 		if onMessage != nil {
-			onMessage(incoming)
+			onMessage(peerID, incoming)
 		}
 		if message.Encode(conn, acknowledgement(nodeID, incoming)) != nil {
 			return
@@ -166,6 +178,7 @@ type Peer struct {
 	decoder     *json.Decoder
 	source      string
 	destination string
+	mu          sync.Mutex
 }
 
 // Connect opens a persistent peer connection and performs the existing handshake.
@@ -204,9 +217,16 @@ func Connect(address, source, destination, id, payload string) (*Peer, message.M
 
 // Send writes one message and waits for its acknowledgement.
 func (p *Peer) Send(msg message.Message) (message.Message, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
 	msg.Type = MessageType
-	msg.Source = p.source
-	msg.Destination = p.destination
+	if msg.Source == "" {
+		msg.Source = p.source
+	}
+	if msg.Destination == "" {
+		msg.Destination = p.destination
+	}
 	if msg.TTL == 0 {
 		msg.TTL = 8
 	}
@@ -231,6 +251,8 @@ func (p *Peer) readAcknowledgement(id string) (message.Message, error) {
 }
 
 func (p *Peer) Close() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	return p.conn.Close()
 }
 
