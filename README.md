@@ -10,8 +10,8 @@ that isn't directly reachable, similar in spirit to a mesh network.
 ## Core ideas
 
 - **Nodes** — every device running Blue-talk is a node with its own identity
-- **Discovery** — nodes find each other on the local network (later: Bluetooth/Wi-Fi Direct)
-- **Multi-hop routing** — messages can travel through intermediate nodes to reach a destination
+- **Discovery** — nodes announce themselves on the local network
+- **Multi-hop routing** — nodes can relay messages to configured neighbors
 - **Store & forward** — nodes hold messages for peers that are temporarily unreachable
 - **Fault tolerance** — if a node drops out, the network finds another route
 - **End-to-end encryption** — intermediate nodes forward messages without reading their contents
@@ -19,9 +19,9 @@ that isn't directly reachable, similar in spirit to a mesh network.
 
 ## Status
 
-Early development. Currently working through the foundational networking stages
-with persistent TCP messaging and local UDP peer discovery. Bluetooth/Wi-Fi
-transports are not implemented yet.
+Stage 4 foundation: persistent TCP messaging, local UDP peer discovery, and
+basic flooding relay with hop limits and duplicate suppression for explicitly
+configured neighbors. Bluetooth/Wi-Fi transports are not implemented yet.
 
 See `PROJECT_STRUCTURE.Rmd` for the full technical breakdown, stack, and
 development roadmap.
@@ -60,6 +60,33 @@ LAN, bind the listener to `0.0.0.0:7000`; discovery advertises a local IPv4
 address automatically. Use `--advertise <ip:port>` to override it when needed,
 or `--no-discovery` to disable discovery. The peers must be on a LAN that
 allows UDP multicast traffic on port `47777`.
+
+### Three-node relay test
+
+Start the destination node in terminal 1:
+
+```bash
+go run ./cmd/node listen --address 127.0.0.1:7002 --id node-c --no-discovery
+```
+
+Start the relay in terminal 2 and configure its neighbor:
+
+```bash
+go run ./cmd/node listen --address 127.0.0.1:7001 --id node-b --no-discovery --peer node-c=127.0.0.1:7002
+```
+
+Send from node A through node B to node C in terminal 3:
+
+```bash
+go run ./cmd/node dial --address 127.0.0.1:7001 --id hello-c --source node-a --destination node-c --payload "Hello through node B!" --count 3
+```
+
+Node C should print all three messages. Node B forwards messages to configured
+neighbors, decrements TTL at each hop, and suppresses duplicates by source and
+message ID. Peer discovery reports neighbors but does not automatically add
+them to the routing table yet; configure relay neighbors with repeatable
+`--peer id=host:port` flags. For a physical three-device test, replace loopback
+addresses with each device's LAN IPv4 address and ensure TCP is reachable.
 
 ## License
 

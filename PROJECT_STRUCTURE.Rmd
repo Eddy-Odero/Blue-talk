@@ -41,7 +41,7 @@ blue-talk/
 │   ├── message/
 │   │   └── message.go       # Message struct + encode/decode
 │   ├── discovery/           # UDP multicast peer announcements
-│   ├── routing/             # (later) routing table + algorithms
+│   ├── routing/             # flooding relay, hop limits, deduplication
 │   ├── transport/           # (later) Bluetooth / Wi-Fi transports
 │   ├── crypto/              # (later) TLS + public-key encryption
 │   └── storage/             # (later) SQLite persistence
@@ -124,9 +124,10 @@ knitr::kable(stages)
 
 ## Current status
 
-Stage 3: persistent TCP messaging over a shared JSON `Message` format, with
-concurrent peer handling, graceful listener shutdown, and local UDP multicast
-peer discovery. Routing, Bluetooth, and encryption are not implemented yet.
+Stage 4: persistent TCP messaging over a shared JSON `Message` format, local
+UDP multicast peer discovery, and basic flooding between explicitly
+configured neighbors with TTL decrement and message-ID deduplication. Smarter
+routing, Bluetooth, and encryption are not implemented yet.
 
 ## Development environment
 
