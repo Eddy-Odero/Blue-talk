@@ -44,7 +44,7 @@ blue-talk/
 │   ├── routing/             # next-hop routing, hop limits, deduplication
 │   ├── transport/           # (later) Bluetooth / Wi-Fi transports
 │   ├── crypto/              # (later) TLS + public-key encryption
-│   └── storage/             # (later) SQLite persistence
+│   └── storage/             # durable offline message queue; SQLite later
 └── web/                      # frontend (tech stack TBD)
 ```
 
@@ -124,10 +124,10 @@ knitr::kable(stages)
 
 ## Current status
 
-Stage 5: persistent TCP messaging over a shared JSON `Message` format, local
-UDP multicast peer discovery, and configured next-hop routing with TTL
-decrement and message-ID deduplication. Automatic route learning, Bluetooth,
-and encryption are not implemented yet.
+Stage 6: persistent TCP messaging, local UDP multicast peer discovery,
+configured next-hop routing, and a durable offline queue with periodic retries
+when a next hop returns. Automatic route learning, Bluetooth, and encryption
+are not implemented yet.
 
 ## Development environment
 

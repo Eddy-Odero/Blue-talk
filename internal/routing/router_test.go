@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"net"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"Blue-talk/internal/message"
 	"Blue-talk/internal/node"
+	"Blue-talk/internal/storage"
 )
 
 func TestMessageRelaysAcrossThreeNodesAndSuppressesDuplicates(t *testing.T) {
@@ -81,6 +83,92 @@ func TestRouterRequiresRouteToForward(t *testing.T) {
 	})
 	if !errors.Is(err, ErrNoRoute) {
 		t.Fatalf("Handle() error = %v, want ErrNoRoute", err)
+	}
+}
+
+func TestOfflineMessagePersistsAndForwardsWhenPeerReturns(t *testing.T) {
+	queuePath := filepath.Join(t.TempDir(), "offline-queue.json")
+	queue, err := storage.OpenQueue(queuePath)
+	if err != nil {
+		t.Fatalf("OpenQueue() error = %v", err)
+	}
+	reserved, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("reserve peer address: %v", err)
+	}
+	address := reserved.Addr().String()
+	if err := reserved.Close(); err != nil {
+		t.Fatalf("release reserved peer address: %v", err)
+	}
+
+	router, err := NewWithQueue("node-b", queue, nil)
+	if err != nil {
+		t.Fatalf("NewWithQueue() error = %v", err)
+	}
+	if err := router.AddPeer("node-c", address); err != nil {
+		t.Fatalf("AddPeer() error = %v", err)
+	}
+	incoming := message.Message{
+		Type:        node.MessageType,
+		ID:          "offline-message",
+		Source:      "node-a",
+		Destination: "node-c",
+		TTL:         8,
+		Payload:     "deliver after reconnect",
+	}
+	if err := router.Handle("node-a", incoming); err != nil {
+		t.Fatalf("Handle() offline message error = %v", err)
+	}
+	if err := router.Handle("node-a", incoming); err != nil {
+		t.Fatalf("Handle() duplicate offline message error = %v", err)
+	}
+	pending := router.Pending()
+	if len(pending) != 1 || pending[0].ID != incoming.ID || pending[0].TTL != 7 {
+		t.Fatalf("Pending() = %+v, want the message queued with TTL 7", pending)
+	}
+	if err := router.Close(); err != nil {
+		t.Fatalf("Close() first router error = %v", err)
+	}
+
+	reopenedQueue, err := storage.OpenQueue(queuePath)
+	if err != nil {
+		t.Fatalf("OpenQueue(reopen) error = %v", err)
+	}
+	if got := reopenedQueue.Pending(); len(got) != 1 || got[0].ID != incoming.ID {
+		t.Fatalf("persisted queue = %+v, want offline message", got)
+	}
+
+	delivered := make(chan message.Message, 2)
+	restartedRouter, err := NewWithQueue("node-b", reopenedQueue, nil)
+	if err != nil {
+		t.Fatalf("NewWithQueue(restarted) error = %v", err)
+	}
+	if err := restartedRouter.AddPeer("node-c", address); err != nil {
+		t.Fatalf("AddPeer(restarted) error = %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	retryDone := make(chan error, 1)
+	go func() {
+		retryDone <- restartedRouter.Run(ctx, 20*time.Millisecond, nil)
+	}()
+	destination := startRoutedNodeAt(t, "node-c", address, delivered)
+	select {
+	case got := <-destination.delivered:
+		if got.ID != incoming.ID || got.TTL != 7 || got.Source != "node-a" {
+			t.Fatalf("re-delivered message = %+v", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("destination did not receive queued message")
+	}
+	cancel()
+	if err := <-retryDone; err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if err := restartedRouter.Close(); err != nil {
+		t.Fatalf("Close() restarted router error = %v", err)
+	}
+	if got := reopenedQueue.Pending(); len(got) != 0 {
+		t.Fatalf("queue after successful delivery = %+v, want empty", got)
 	}
 }
 
@@ -265,13 +353,14 @@ func TestParseRoute(t *testing.T) {
 }
 
 type routedNode struct {
-	node   *node.Node
-	router *Router
-	cancel context.CancelFunc
-	done   chan error
+	node      *node.Node
+	router    *Router
+	cancel    context.CancelFunc
+	done      chan error
+	delivered <-chan message.Message
 }
 
-func startRoutedNode(t *testing.T, id string, delivered chan<- message.Message) *routedNode {
+func startRoutedNode(t *testing.T, id string, delivered chan message.Message) *routedNode {
 	t.Helper()
 	n, err := node.Listen("127.0.0.1:0", id)
 	if err != nil {
@@ -287,12 +376,48 @@ func startRoutedNode(t *testing.T, id string, delivered chan<- message.Message) 
 		t.Fatalf("New() router error = %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	result := &routedNode{node: n, router: router, cancel: cancel, done: make(chan error, 1)}
+	result := &routedNode{node: n, router: router, cancel: cancel, done: make(chan error, 1), delivered: delivered}
 	go func() {
-		result.done <- n.ServeFrom(ctx, func(fromPeer string, msg message.Message) {
-			if err := router.Handle(fromPeer, msg); err != nil {
-				t.Errorf("Router.Handle(%s, %s) error = %v", fromPeer, msg.ID, err)
+		result.done <- n.ServeFrom(ctx, func(fromPeer string, msg message.Message) error {
+			return router.Handle(fromPeer, msg)
+		})
+	}()
+	t.Cleanup(func() {
+		cancel()
+		_ = router.Close()
+		_ = n.Close()
+		select {
+		case err := <-result.done:
+			if err != nil {
+				t.Errorf("ServeFrom() error = %v", err)
 			}
+		case <-time.After(time.Second):
+			t.Error("ServeFrom() did not stop during cleanup")
+		}
+	})
+	return result
+}
+
+func startRoutedNodeAt(t *testing.T, id, address string, delivered chan message.Message) *routedNode {
+	t.Helper()
+	n, err := node.Listen(address, id)
+	if err != nil {
+		t.Fatalf("Listen(%s) error = %v", address, err)
+	}
+	router, err := New(id, func(msg message.Message) {
+		delivered <- msg
+	})
+	if err != nil {
+		_ = n.Close()
+		t.Fatalf("New() router error = %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	result := &routedNode{
+		node: n, router: router, cancel: cancel, done: make(chan error, 1), delivered: delivered,
+	}
+	go func() {
+		result.done <- n.ServeFrom(ctx, func(fromPeer string, msg message.Message) error {
+			return router.Handle(fromPeer, msg)
 		})
 	}()
 	t.Cleanup(func() {
@@ -321,10 +446,11 @@ func startObservingNode(t *testing.T, id string) (*node.Node, <-chan message.Mes
 	observed := make(chan message.Message, 4)
 	done := make(chan error, 1)
 	go func() {
-		done <- n.ServeFrom(ctx, func(_ string, msg message.Message) {
+		done <- n.ServeFrom(ctx, func(_ string, msg message.Message) error {
 			if msg.Type == node.MessageType {
 				observed <- msg
 			}
+			return nil
 		})
 	}()
 	t.Cleanup(func() {

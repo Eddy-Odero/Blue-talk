@@ -71,17 +71,18 @@ func (n *Node) AcceptOne() (message.Message, message.Message, error) {
 // Serve accepts peers until ctx is cancelled. Each connection is handled
 // independently and remains open until its peer disconnects or ctx is cancelled.
 func (n *Node) Serve(ctx context.Context, onMessage func(message.Message)) error {
-	return n.ServeFrom(ctx, func(_ string, msg message.Message) {
+	return n.ServeFrom(ctx, func(_ string, msg message.Message) error {
 		if onMessage != nil {
 			onMessage(msg)
 		}
+		return nil
 	})
 }
 
 // ServeFrom accepts peers and reports both the connected peer ID and each
 // message. The peer ID comes from the connection handshake, not the message
 // source, which can remain the original sender when messages are relayed.
-func (n *Node) ServeFrom(ctx context.Context, onMessage func(peerID string, msg message.Message)) error {
+func (n *Node) ServeFrom(ctx context.Context, onMessage func(peerID string, msg message.Message) error) error {
 	var connections sync.Map
 	var handlers sync.WaitGroup
 	done := make(chan struct{})
@@ -128,7 +129,7 @@ func (n *Node) ServeFrom(ctx context.Context, onMessage func(peerID string, msg 
 	}
 }
 
-func servePeer(conn net.Conn, nodeID string, onMessage func(peerID string, msg message.Message)) {
+func servePeer(conn net.Conn, nodeID string, onMessage func(peerID string, msg message.Message) error) {
 	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
 	decoder := json.NewDecoder(conn)
 	var incoming message.Message
@@ -136,14 +137,16 @@ func servePeer(conn net.Conn, nodeID string, onMessage func(peerID string, msg m
 		return
 	}
 	peerID := incoming.Source
+	if onMessage != nil {
+		if err := onMessage(peerID, incoming); err != nil {
+			return
+		}
+	}
 	ack := acknowledgement(nodeID, incoming)
 	if message.Encode(conn, ack) != nil {
 		return
 	}
 	_ = conn.SetDeadline(time.Time{})
-	if onMessage != nil {
-		onMessage(peerID, incoming)
-	}
 
 	for {
 		if err := decoder.Decode(&incoming); err != nil {
@@ -153,7 +156,9 @@ func servePeer(conn net.Conn, nodeID string, onMessage func(peerID string, msg m
 			return
 		}
 		if onMessage != nil {
-			onMessage(peerID, incoming)
+			if err := onMessage(peerID, incoming); err != nil {
+				return
+			}
 		}
 		if message.Encode(conn, acknowledgement(nodeID, incoming)) != nil {
 			return
@@ -219,6 +224,8 @@ func Connect(address, source, destination, id, payload string) (*Peer, message.M
 func (p *Peer) Send(msg message.Message) (message.Message, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	_ = p.conn.SetDeadline(time.Now().Add(10 * time.Second))
+	defer p.conn.SetDeadline(time.Time{})
 
 	msg.Type = MessageType
 	if msg.Source == "" {

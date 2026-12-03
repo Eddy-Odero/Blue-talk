@@ -19,10 +19,10 @@ that isn't directly reachable, similar in spirit to a mesh network.
 
 ## Status
 
-Stage 5 foundation: persistent TCP messaging, local UDP peer discovery, and
-next-hop routing with TTL limits and duplicate suppression. Routes are
-configured explicitly; automatic route learning and Bluetooth/Wi-Fi transports
-are not implemented yet.
+Stage 6 foundation: persistent TCP messaging, local UDP peer discovery,
+configured next-hop routing, and a durable offline message queue that retries
+delivery when a next hop returns. Automatic route learning and Bluetooth/Wi-Fi
+transports are not implemented yet.
 
 See `PROJECT_STRUCTURE.Rmd` for the full technical breakdown, stack, and
 development roadmap.
@@ -91,10 +91,15 @@ go run ./cmd/node dial --address 127.0.0.1:7001 --id hello-c --source node-a --d
 Node C should print all three messages with TTL decremented at each relay. Each
 node forwards only to the route selected for the destination; direct neighbors
 are used automatically, and non-direct destinations require a
-`--route destination=next-hop` entry. If no route exists, the message is not
-broadcast to other peers. Peer discovery does not automatically populate the
-routing table yet. For a physical device test, replace loopback addresses with
-each device's LAN IPv4 address and ensure TCP is reachable.
+`--route destination=next-hop` entry. If the configured next hop is offline,
+the message is written to a durable per-node queue and retried every five
+seconds. The default queue is under the user's config directory; set `--queue
+<file>` to choose a specific queue file. Keep the same queue file when
+restarting a node to resume pending deliveries. The sending peer is acknowledged
+after the message is durably queued; a queued message is removed after its next
+hop acknowledges it. Peer discovery does not automatically populate the routing
+table yet. For a physical device test, replace loopback addresses with each
+device's LAN IPv4 address and ensure TCP is reachable.
 
 ## License
 
