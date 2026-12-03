@@ -7,11 +7,13 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"time"
 
 	"Blue-talk/internal/discovery"
 	"Blue-talk/internal/message"
 	"Blue-talk/internal/node"
 	"Blue-talk/internal/routing"
+	"Blue-talk/internal/storage"
 )
 
 func main() {
@@ -33,7 +35,7 @@ func main() {
 
 func printUsage() {
 	fmt.Println("Usage:")
-	fmt.Println("  blue-talk listen --address <host:port> --id <node-id> [--advertise <ip:port>] [--no-discovery] [--peer <id=host:port>] [--route <destination=next-hop>]")
+	fmt.Println("  blue-talk listen --address <host:port> --id <node-id> [--advertise <ip:port>] [--no-discovery] [--peer <id=host:port>] [--route <destination=next-hop>] [--queue <file>]")
 	fmt.Println("  blue-talk dial --address <host:port> --id <message-id> --source <node-id> --destination <node-id> [--payload <text>] [--count <n>]")
 }
 
@@ -65,6 +67,7 @@ func runListen(args []string) {
 	id := fs.String("id", "node-a", "node ID")
 	advertise := fs.String("advertise", "", "TCP address to advertise to discovered peers")
 	noDiscovery := fs.Bool("no-discovery", false, "disable UDP peer discovery")
+	queueFile := fs.String("queue", "", "persistent offline message queue file (default per-node user config file)")
 	var peers peerFlags
 	fs.Var(&peers, "peer", "configured neighbor in id=host:port format; repeat for multiple peers")
 	var routes routeFlags
@@ -78,7 +81,20 @@ func runListen(args []string) {
 	}
 	defer n.Close()
 
-	router, err := routing.New(n.ID, func(incoming message.Message) {
+	queuePath := *queueFile
+	if queuePath == "" {
+		queuePath, err = storage.DefaultQueuePath(n.ID)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
+	queue, err := storage.OpenQueue(queuePath)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	router, err := routing.NewWithQueue(n.ID, queue, func(incoming message.Message) {
 		fmt.Printf("Received: %+v\n", incoming)
 	})
 	if err != nil {
@@ -86,6 +102,7 @@ func runListen(args []string) {
 		os.Exit(1)
 	}
 	defer router.Close()
+	fmt.Printf("Offline message queue: %s (%d pending)\n", queuePath, queue.Len())
 	for _, peerSpec := range peers {
 		peerID, peerAddress, err := routing.ParsePeer(peerSpec)
 		if err != nil {
@@ -132,17 +149,30 @@ func runListen(args []string) {
 	}
 
 	serveErrors := make(chan error, 1)
+	retryDone := make(chan error, 1)
 	go func() {
-		serveErrors <- n.ServeFrom(ctx, func(fromPeer string, incoming message.Message) {
+		retryDone <- router.Run(ctx, 5*time.Second, func(err error) {
+			fmt.Fprintf(os.Stderr, "Retry queued messages: %v\n", err)
+		})
+	}()
+	go func() {
+		serveErrors <- n.ServeFrom(ctx, func(fromPeer string, incoming message.Message) error {
 			if err := router.Handle(fromPeer, incoming); err != nil {
 				fmt.Fprintf(os.Stderr, "Routing message %s from %s: %v\n", incoming.ID, fromPeer, err)
+				return err
 			}
+			return nil
 		})
 	}()
 
 	if discoveryService != nil {
 		select {
 		case err := <-serveErrors:
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+		case err := <-retryDone:
 			if err != nil {
 				fmt.Fprintln(os.Stderr, err)
 				os.Exit(1)
@@ -159,7 +189,19 @@ func runListen(args []string) {
 		return
 	}
 
-	if err := <-serveErrors; err != nil {
+	select {
+	case err := <-serveErrors:
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	case err := <-retryDone:
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
+	if err := router.Close(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

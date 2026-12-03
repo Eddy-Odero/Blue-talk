@@ -1,6 +1,7 @@
 package routing
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -12,6 +13,7 @@ import (
 
 	"Blue-talk/internal/message"
 	"Blue-talk/internal/node"
+	"Blue-talk/internal/storage"
 )
 
 const (
@@ -37,21 +39,35 @@ type Router struct {
 	peers    map[string]*peerRoute
 	routes   map[string]string
 	seen     map[string]time.Time
+	queue    *storage.Queue
+	flushMu  sync.Mutex
 	sequence atomic.Uint64
 	closed   bool
 }
 
 func New(id string, deliver func(message.Message)) (*Router, error) {
+	return NewWithQueue(id, nil, deliver)
+}
+
+func NewWithQueue(id string, queue *storage.Queue, deliver func(message.Message)) (*Router, error) {
 	if strings.TrimSpace(id) == "" {
 		return nil, errors.New("node ID cannot be empty")
 	}
-	return &Router{
+	router := &Router{
 		id:      id,
 		deliver: deliver,
 		peers:   make(map[string]*peerRoute),
 		routes:  make(map[string]string),
 		seen:    make(map[string]time.Time),
-	}, nil
+		queue:   queue,
+	}
+	if queue != nil {
+		now := time.Now()
+		for _, pending := range queue.Pending() {
+			router.seen[pending.Source+"\x00"+pending.ID] = now
+		}
+	}
+	return router, nil
 }
 
 // AddPeer registers a direct neighbor. Addresses must be
@@ -124,6 +140,14 @@ func (r *Router) Handle(fromPeer string, incoming message.Message) error {
 	if r.isDuplicate(incoming.Source, incoming.ID) {
 		return nil
 	}
+	if err := r.handleMessage(fromPeer, incoming); err != nil {
+		r.forgetDuplicate(incoming.Source, incoming.ID)
+		return err
+	}
+	return nil
+}
+
+func (r *Router) handleMessage(fromPeer string, incoming message.Message) error {
 	if incoming.Destination == r.id {
 		if r.deliver != nil {
 			r.deliver(incoming)
@@ -134,40 +158,133 @@ func (r *Router) Handle(fromPeer string, incoming message.Message) error {
 		return nil
 	}
 
-	r.mu.Lock()
-	if r.closed {
-		r.mu.Unlock()
-		return errors.New("router is closed")
+	nextHop, route, err := r.routeFor(incoming.Destination, fromPeer)
+	if err != nil {
+		return err
 	}
-	nextHop := r.routes[incoming.Destination]
-	if nextHop == "" {
-		if _, directlyConnected := r.peers[incoming.Destination]; directlyConnected {
-			nextHop = incoming.Destination
-		}
-	}
-	if nextHop == "" {
-		r.mu.Unlock()
-		return fmt.Errorf("%w: %s", ErrNoRoute, incoming.Destination)
-	}
-	if nextHop == fromPeer {
-		r.mu.Unlock()
-		return fmt.Errorf("route to %s points back to incoming peer %s", incoming.Destination, fromPeer)
-	}
-	route := r.peers[nextHop]
-	r.mu.Unlock()
 
 	forwarded := incoming
 	forwarded.Type = node.MessageType
 	forwarded.TTL--
 	peer, err := r.connection(nextHop, route)
 	if err != nil {
-		return fmt.Errorf("connect to next hop %s: %w", nextHop, err)
+		return r.enqueue(forwarded, fmt.Errorf("connect to next hop %s: %w", nextHop, err))
 	}
 	if _, err := peer.Send(forwarded); err != nil {
 		r.dropConnection(nextHop, route, peer)
-		return fmt.Errorf("forward through next hop %s: %w", nextHop, err)
+		return r.enqueue(forwarded, fmt.Errorf("forward through next hop %s: %w", nextHop, err))
 	}
 	return nil
+}
+
+func (r *Router) enqueue(msg message.Message, deliveryErr error) error {
+	if r.queue == nil {
+		return deliveryErr
+	}
+	if err := r.queue.Enqueue(msg); err != nil {
+		return errors.Join(deliveryErr, fmt.Errorf("store message %s for later delivery: %w", msg.ID, err))
+	}
+	return nil
+}
+
+func (r *Router) forgetDuplicate(source, id string) {
+	r.mu.Lock()
+	delete(r.seen, source+"\x00"+id)
+	r.mu.Unlock()
+}
+
+// Pending returns a snapshot of messages waiting for a route or an available
+// next hop. A nil queue means this router has no persistent queue configured.
+func (r *Router) Pending() []message.Message {
+	if r.queue == nil {
+		return nil
+	}
+	return r.queue.Pending()
+}
+
+// Flush retries queued messages without decrementing their TTL again.
+func (r *Router) Flush(ctx context.Context) error {
+	if r.queue == nil {
+		return nil
+	}
+	if ctx == nil {
+		return errors.New("flush context cannot be nil")
+	}
+	r.flushMu.Lock()
+	defer r.flushMu.Unlock()
+
+	var failures []error
+	for _, pending := range r.queue.Pending() {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(failures...)
+		}
+		nextHop, route, err := r.routeFor(pending.Destination, "")
+		if err != nil {
+			failures = append(failures, fmt.Errorf("route queued message %s: %w", pending.ID, err))
+			continue
+		}
+		peer, err := r.connection(nextHop, route)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("connect to next hop %s for queued message %s: %w", nextHop, pending.ID, err))
+			continue
+		}
+		if _, err := peer.Send(pending); err != nil {
+			r.dropConnection(nextHop, route, peer)
+			failures = append(failures, fmt.Errorf("forward queued message %s through %s: %w", pending.ID, nextHop, err))
+			continue
+		}
+		if err := r.queue.Remove(pending.Source, pending.ID); err != nil {
+			failures = append(failures, fmt.Errorf("remove delivered message %s from queue: %w", pending.ID, err))
+		}
+	}
+	return errors.Join(failures...)
+}
+
+// Run retries pending messages immediately and then at interval until ctx is
+// cancelled. Retry failures are reported through onError and retried later.
+func (r *Router) Run(ctx context.Context, interval time.Duration, onError func(error)) error {
+	if ctx == nil {
+		return errors.New("retry context cannot be nil")
+	}
+	if interval <= 0 {
+		return errors.New("retry interval must be positive")
+	}
+	if err := r.Flush(ctx); err != nil && onError != nil {
+		onError(err)
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+			if err := r.Flush(ctx); err != nil && onError != nil {
+				onError(err)
+			}
+		}
+	}
+}
+
+func (r *Router) routeFor(destination, fromPeer string) (string, *peerRoute, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return "", nil, errors.New("router is closed")
+	}
+	nextHop := r.routes[destination]
+	if nextHop == "" {
+		if _, directlyConnected := r.peers[destination]; directlyConnected {
+			nextHop = destination
+		}
+	}
+	if nextHop == "" {
+		return "", nil, fmt.Errorf("%w: %s", ErrNoRoute, destination)
+	}
+	if nextHop == fromPeer {
+		return "", nil, fmt.Errorf("route to %s points back to incoming peer %s", destination, fromPeer)
+	}
+	return nextHop, r.peers[nextHop], nil
 }
 
 func (r *Router) dropConnection(id string, route *peerRoute, peer *node.Peer) {
