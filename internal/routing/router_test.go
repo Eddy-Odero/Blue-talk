@@ -1,13 +1,16 @@
 package routing
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"Blue-talk/internal/filetransfer"
 	"Blue-talk/internal/message"
 	"Blue-talk/internal/node"
 	"Blue-talk/internal/storage"
@@ -64,6 +67,107 @@ func TestMessageRelaysAcrossThreeNodesAndSuppressesDuplicates(t *testing.T) {
 	case got := <-delivered:
 		t.Fatalf("TTL-limited message was delivered to node-c: %+v", got)
 	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+func TestChunkedFileTransferRelaysAndReassemblesAtDestination(t *testing.T) {
+	sourcePath := filepath.Join(t.TempDir(), "multi-chunk.bin")
+	want := make([]byte, filetransfer.ChunkSize+257)
+	for index := range want {
+		want[index] = byte(index % 251)
+	}
+	if err := os.WriteFile(sourcePath, want, 0600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	receivedDir := filepath.Join(t.TempDir(), "received")
+	receiver, err := filetransfer.NewReceiver(receivedDir)
+	if err != nil {
+		t.Fatalf("NewReceiver() error = %v", err)
+	}
+	t.Cleanup(func() {
+		if err := receiver.Close(); err != nil {
+			t.Errorf("Receiver.Close() error = %v", err)
+		}
+	})
+	saved := make(chan string, 1)
+	nodeC, err := node.Listen("127.0.0.1:0", "node-c")
+	if err != nil {
+		t.Fatalf("Listen(node-c) error = %v", err)
+	}
+	routerC, err := NewWithQueueAndHandler("node-c", nil, func(msg message.Message) error {
+		handled, path, err := receiver.Handle(msg)
+		if err != nil {
+			return err
+		}
+		if handled && path != "" {
+			saved <- path
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("NewWithQueueAndHandler() error = %v", err)
+	}
+	ctxC, cancelC := context.WithCancel(context.Background())
+	doneC := make(chan error, 1)
+	go func() {
+		doneC <- nodeC.ServeFrom(ctxC, func(fromPeer string, msg message.Message) error {
+			return routerC.Handle(fromPeer, msg)
+		})
+	}()
+	t.Cleanup(func() {
+		cancelC()
+		_ = routerC.Close()
+		_ = nodeC.Close()
+		select {
+		case <-doneC:
+		case <-time.After(time.Second):
+			t.Error("node-c server did not stop")
+		}
+	})
+
+	nodeB := startRoutedNode(t, "node-b", nil)
+	if err := nodeB.router.AddPeer("node-c", nodeC.Listener.Addr().String()); err != nil {
+		t.Fatalf("AddPeer() error = %v", err)
+	}
+	sender, err := filetransfer.NewSender(sourcePath, "node-a", "node-c")
+	if err != nil {
+		t.Fatalf("NewSender() error = %v", err)
+	}
+	defer sender.Close()
+	first, ok, err := sender.Next()
+	if err != nil || !ok {
+		t.Fatalf("Next() first chunk = %v, %v; want a chunk", ok, err)
+	}
+	peer, _, err := node.Connect(nodeB.node.Listener.Addr().String(), first.Source, first.Destination, first.ID, first.Payload)
+	if err != nil {
+		t.Fatalf("Connect() error = %v", err)
+	}
+	defer peer.Close()
+
+	for {
+		part, ok, err := sender.Next()
+		if err != nil {
+			t.Fatalf("Next() error = %v", err)
+		}
+		if !ok {
+			break
+		}
+		if _, err := peer.Send(part); err != nil {
+			t.Fatalf("Send(%s) error = %v", part.ID, err)
+		}
+	}
+	select {
+	case path := <-saved:
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("ReadFile(%q) error = %v", path, err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Fatalf("reassembled file length = %d, want %d", len(got), len(want))
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("destination did not complete the relayed file transfer")
 	}
 }
 

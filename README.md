@@ -19,10 +19,10 @@ that isn't directly reachable, similar in spirit to a mesh network.
 
 ## Status
 
-Stage 6 foundation: persistent TCP messaging, local UDP peer discovery,
-configured next-hop routing, and a durable offline message queue that retries
-delivery when a next hop returns. Automatic route learning and Bluetooth/Wi-Fi
-transports are not implemented yet.
+Stage 7: persistent TCP messaging, local UDP peer discovery, configured
+next-hop routing, durable offline message queues, and chunked file transfer
+with SHA-256 integrity verification. End-to-end encryption and
+Bluetooth/Wi-Fi transports are not implemented yet.
 
 See `PROJECT_STRUCTURE.Rmd` for the full technical breakdown, stack, and
 development roadmap.
@@ -100,6 +100,23 @@ after the message is durably queued; a queued message is removed after its next
 hop acknowledges it. Peer discovery does not automatically populate the routing
 table yet. For a physical device test, replace loopback addresses with each
 device's LAN IPv4 address and ensure TCP is reachable.
+
+### Chunked file transfer
+
+Use the same nodes and routes from the multi-hop test to transfer a file
+through the relay to node C:
+
+```bash
+go run ./cmd/node send-file --address 127.0.0.1:7001 --source node-a --destination node-c --file ./example.bin
+```
+
+The receiver reassembles chunks, verifies the complete file's SHA-256 checksum,
+and saves it under `received/` by default. Use `--files-dir <directory>` on
+`listen` to select another output directory. Existing files are never
+overwritten. Transfers support regular files up to 256 MiB; incomplete
+transfers use temporary files and are discarded when the receiver exits.
+Chunks travel through the configured next-hop routes and can be stored and
+forwarded when a next hop is offline.
 
 ## License
 
