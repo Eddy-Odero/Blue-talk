@@ -19,10 +19,10 @@ that isn't directly reachable, similar in spirit to a mesh network.
 
 ## Status
 
-Stage 7: persistent TCP messaging, local UDP peer discovery, configured
-next-hop routing, durable offline message queues, and chunked file transfer
-with SHA-256 integrity verification. End-to-end encryption and
-Bluetooth/Wi-Fi transports are not implemented yet.
+Stage 8 foundation: persistent TCP messaging, local UDP peer discovery,
+configured next-hop routing, durable offline message queues, chunked file
+transfer with SHA-256 integrity verification, and recipient-key-based
+end-to-end payload encryption. Bluetooth/Wi-Fi transports are not implemented.
 
 See `PROJECT_STRUCTURE.Rmd` for the full technical breakdown, stack, and
 development roadmap.
@@ -117,6 +117,51 @@ overwritten. Transfers support regular files up to 256 MiB; incomplete
 transfers use temporary files and are discarded when the receiver exits.
 Chunks travel through the configured next-hop routes and can be stored and
 forwarded when a next hop is offline.
+
+### End-to-end encryption
+
+Generate a key pair on the destination node. The private key stays on that
+device; the public key can be shared with senders:
+
+```bash
+go run ./cmd/node keygen --private-key ./keys/node-c.key
+```
+
+The command also writes `./keys/node-c.key.pub` and prints the public-key
+fingerprint. The `keys/` directory is ignored by Git. Transfer the public key
+through a trusted channel, then compare its fingerprint with the destination
+owner using an independent channel:
+
+```bash
+go run ./cmd/node fingerprint --public-key ./keys/node-c.key.pub
+```
+
+Start the destination listener with its private key (combine this with its
+normal peer and route flags as needed):
+
+```bash
+go run ./cmd/node listen --address 0.0.0.0:7003 --id node-c --no-discovery --private-key ./keys/node-c.key
+```
+
+Encrypt a text message to that public key:
+
+```bash
+go run ./cmd/node dial --address <NEXT_HOP_IP>:7001 --id secure-1 --source node-a --destination node-c --encrypt-to ./keys/node-c.key.pub --payload "This payload is encrypted end to end"
+```
+
+The `send-file` command also accepts `--encrypt-to ./keys/node-c.key.pub`;
+each file chunk is encrypted before it enters the mesh. Relays route and
+store the encrypted payload without decrypting it. Use recipient private keys
+only on trusted devices and keep backups secure.
+
+Encryption uses ephemeral X25519 key agreement, HKDF-SHA-256, and
+AES-256-GCM. This is a learning-stage protocol, not a complete authenticated
+identity system: the sender is not authenticated, and the recipient public key
+must be verified out of band to prevent substitution. Message IDs, source,
+destination, and TTL remain visible to relays. Because the recipient uses a
+long-term private key, its compromise can expose previously recorded
+ciphertexts. Do not treat this as a replacement for a reviewed secure
+messaging protocol.
 
 ## License
 

@@ -124,10 +124,12 @@ knitr::kable(stages)
 
 ## Current status
 
-Stage 7: persistent TCP messaging, local UDP multicast peer discovery,
-configured next-hop routing, a durable offline queue with periodic retries,
-and chunked file transfer with end-to-end file integrity verification.
-End-to-end encryption, Bluetooth, and Wi-Fi transports are not implemented yet.
+Stage 8 foundation: persistent TCP messaging, local UDP multicast peer
+discovery, configured next-hop routing, a durable offline queue with periodic
+retries, chunked file transfer with SHA-256 integrity verification, and
+recipient-key-based end-to-end payload encryption. Bluetooth and Wi-Fi
+transports are not implemented yet. The initial encryption does not
+authenticate senders; public keys require out-of-band fingerprint verification.
 
 ## Development environment
 

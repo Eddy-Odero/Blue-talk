@@ -2,14 +2,17 @@ package main
 
 import (
 	"context"
+	"crypto/ecdh"
 	"flag"
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"Blue-talk/internal/discovery"
+	"Blue-talk/internal/e2e"
 	"Blue-talk/internal/filetransfer"
 	"Blue-talk/internal/message"
 	"Blue-talk/internal/node"
@@ -30,6 +33,10 @@ func main() {
 		runDial(os.Args[2:])
 	case "send-file":
 		runSendFile(os.Args[2:])
+	case "keygen":
+		runKeygen(os.Args[2:])
+	case "fingerprint":
+		runFingerprint(os.Args[2:])
 	default:
 		printUsage()
 		os.Exit(2)
@@ -38,9 +45,11 @@ func main() {
 
 func printUsage() {
 	fmt.Println("Usage:")
-	fmt.Println("  blue-talk listen --address <host:port> --id <node-id> [--advertise <ip:port>] [--no-discovery] [--peer <id=host:port>] [--route <destination=next-hop>] [--queue <file>]")
-	fmt.Println("  blue-talk dial --address <host:port> --id <message-id> --source <node-id> --destination <node-id> [--payload <text>] [--count <n>]")
-	fmt.Println("  blue-talk send-file --address <host:port> --source <node-id> --destination <node-id> --file <path>")
+	fmt.Println("  blue-talk listen --address <host:port> --id <node-id> [--advertise <ip:port>] [--no-discovery] [--peer <id=host:port>] [--route <destination=next-hop>] [--queue <file>] [--private-key <file>]")
+	fmt.Println("  blue-talk dial --address <host:port> --id <message-id> --source <node-id> --destination <node-id> [--payload <text>] [--count <n>] [--encrypt-to <public-key>]")
+	fmt.Println("  blue-talk send-file --address <host:port> --source <node-id> --destination <node-id> --file <path> [--encrypt-to <public-key>]")
+	fmt.Println("  blue-talk keygen --private-key <file> [--public-key <file>]")
+	fmt.Println("  blue-talk fingerprint --public-key <file>")
 }
 
 type peerFlags []string
@@ -73,11 +82,22 @@ func runListen(args []string) {
 	noDiscovery := fs.Bool("no-discovery", false, "disable UDP peer discovery")
 	queueFile := fs.String("queue", "", "persistent offline message queue file (default per-node user config file)")
 	filesDir := fs.String("files-dir", "received", "directory for completed incoming files")
+	privateKeyPath := fs.String("private-key", "", "X25519 private key for decrypting end-to-end encrypted messages")
 	var peers peerFlags
 	fs.Var(&peers, "peer", "configured neighbor in id=host:port format; repeat for multiple peers")
 	var routes routeFlags
 	fs.Var(&routes, "route", "next hop in destination=peer-id format; repeat for multiple routes")
 	fs.Parse(args)
+
+	var err error
+	var privateKey *ecdh.PrivateKey
+	if *privateKeyPath != "" {
+		privateKey, err = e2e.LoadPrivateKeyFile(*privateKeyPath)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
 
 	n, err := node.Listen(*address, *id)
 	if err != nil {
@@ -106,6 +126,20 @@ func runListen(args []string) {
 	}
 	defer fileReceiver.Close()
 	router, err := routing.NewWithQueueAndHandler(n.ID, queue, func(incoming message.Message) error {
+		if e2e.IsEncrypted(incoming.Payload) {
+			if privateKey == nil {
+				return fmt.Errorf("message %s is encrypted; restart this node with --private-key", incoming.ID)
+			}
+			plaintext, err := e2e.Decrypt(privateKey, incoming.Payload, e2e.Context{
+				ID:          incoming.ID,
+				Source:      incoming.Source,
+				Destination: incoming.Destination,
+			})
+			if err != nil {
+				return fmt.Errorf("decrypt message %s: %w", incoming.ID, err)
+			}
+			incoming.Payload = plaintext
+		}
 		handled, savedPath, err := fileReceiver.Handle(incoming)
 		if err != nil {
 			return err
@@ -235,6 +269,7 @@ func runSendFile(args []string) {
 	source := fs.String("source", "node-a", "source node ID")
 	destination := fs.String("destination", "", "destination node ID")
 	path := fs.String("file", "", "file to send")
+	encryptTo := fs.String("encrypt-to", "", "recipient X25519 public key PEM file")
 	fs.Parse(args)
 	if *destination == "" || *path == "" {
 		fmt.Fprintln(os.Stderr, "--destination and --file are required")
@@ -256,6 +291,20 @@ func runSendFile(args []string) {
 		fmt.Fprintln(os.Stderr, "file transfer produced no chunks")
 		os.Exit(1)
 	}
+	publicKey, err := loadRecipientPublicKey(*encryptTo)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if publicKey != nil {
+		first.Payload, err = e2e.Encrypt(publicKey, first.Payload, e2e.Context{
+			ID: first.ID, Source: first.Source, Destination: first.Destination,
+		})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
 
 	peer, ack, err := node.Connect(*address, *source, *destination, first.ID, first.Payload)
 	if err != nil {
@@ -272,6 +321,15 @@ func runSendFile(args []string) {
 		}
 		if !ok {
 			break
+		}
+		if publicKey != nil {
+			chunk.Payload, err = e2e.Encrypt(publicKey, chunk.Payload, e2e.Context{
+				ID: chunk.ID, Source: chunk.Source, Destination: chunk.Destination,
+			})
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
 		}
 		ack, err := peer.Send(chunk)
 		if err != nil {
@@ -291,13 +349,29 @@ func runDial(args []string) {
 	destination := fs.String("destination", "node-a", "destination node ID")
 	payload := fs.String("payload", "Hello!", "message payload")
 	count := fs.Int("count", 1, "number of messages to send on the persistent connection")
+	encryptTo := fs.String("encrypt-to", "", "recipient X25519 public key PEM file")
 	fs.Parse(args)
 	if *count < 1 {
 		fmt.Fprintln(os.Stderr, "--count must be at least 1")
 		os.Exit(2)
 	}
+	publicKey, err := loadRecipientPublicKey(*encryptTo)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	firstPayload := *payload
+	if publicKey != nil {
+		firstPayload, err = e2e.Encrypt(publicKey, firstPayload, e2e.Context{
+			ID: *id, Source: *source, Destination: *destination,
+		})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
 
-	peer, ack, err := node.Connect(*address, *source, *destination, *id, *payload)
+	peer, ack, err := node.Connect(*address, *source, *destination, *id, firstPayload)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -307,11 +381,125 @@ func runDial(args []string) {
 
 	for i := 1; i < *count; i++ {
 		msgID := fmt.Sprintf("%s-%d", *id, i+1)
-		ack, err := peer.Send(message.Message{ID: msgID, Payload: *payload})
+		payload := *payload
+		if publicKey != nil {
+			payload, err = e2e.Encrypt(publicKey, payload, e2e.Context{
+				ID: msgID, Source: *source, Destination: *destination,
+			})
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+		}
+		ack, err := peer.Send(message.Message{ID: msgID, Payload: payload})
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
 		fmt.Printf("Received acknowledgement: %+v\n", ack)
 	}
+}
+
+func runKeygen(args []string) {
+	fs := flag.NewFlagSet("keygen", flag.ExitOnError)
+	privatePath := fs.String("private-key", "", "output X25519 private key PEM file")
+	publicPath := fs.String("public-key", "", "output X25519 public key PEM file (default: <private-key>.pub)")
+	fs.Parse(args)
+	if *privatePath == "" {
+		fmt.Fprintln(os.Stderr, "--private-key is required")
+		os.Exit(2)
+	}
+	if *publicPath == "" {
+		*publicPath = *privatePath + ".pub"
+	}
+	privateAbs, err := filepath.Abs(*privatePath)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	publicAbs, err := filepath.Abs(*publicPath)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if strings.EqualFold(filepath.Clean(privateAbs), filepath.Clean(publicAbs)) {
+		fmt.Fprintln(os.Stderr, "private and public key paths must be different")
+		os.Exit(2)
+	}
+	privatePEM, publicPEM, err := e2e.GenerateKeys()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if err := writeNewFile(*privatePath, privatePEM, 0600); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if err := writeNewFile(*publicPath, publicPEM, 0644); err != nil {
+		_ = os.Remove(*privatePath)
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	publicKey, err := e2e.LoadPublicKey(publicPEM)
+	if err != nil {
+		_ = os.Remove(*privatePath)
+		_ = os.Remove(*publicPath)
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	fmt.Printf("Created private key: %s\n", *privatePath)
+	fmt.Printf("Created public key: %s\n", *publicPath)
+	fmt.Printf("Public key SHA-256 fingerprint: %s\n", e2e.Fingerprint(publicKey))
+}
+
+func runFingerprint(args []string) {
+	fs := flag.NewFlagSet("fingerprint", flag.ExitOnError)
+	publicPath := fs.String("public-key", "", "X25519 public key PEM file")
+	fs.Parse(args)
+	if *publicPath == "" {
+		fmt.Fprintln(os.Stderr, "--public-key is required")
+		os.Exit(2)
+	}
+	key, err := e2e.LoadPublicKeyFile(*publicPath)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	fmt.Printf("Public key SHA-256 fingerprint: %s\n", e2e.Fingerprint(key))
+}
+
+func loadRecipientPublicKey(path string) (*ecdh.PublicKey, error) {
+	if path == "" {
+		return nil, nil
+	}
+	key, err := e2e.LoadPublicKeyFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return key, nil
+}
+
+func writeNewFile(path string, data []byte, mode os.FileMode) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return fmt.Errorf("create key directory for %s: %w", path, err)
+	}
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return fmt.Errorf("create key file %s: %w", path, err)
+	}
+	if _, err := file.Write(data); err != nil {
+		_ = file.Close()
+		_ = os.Remove(path)
+		return fmt.Errorf("write key file %s: %w", path, err)
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		_ = os.Remove(path)
+		return fmt.Errorf("sync key file %s: %w", path, err)
+	}
+	if err := file.Close(); err != nil {
+		_ = os.Remove(path)
+		return fmt.Errorf("close key file %s: %w", path, err)
+	}
+	return nil
 }
