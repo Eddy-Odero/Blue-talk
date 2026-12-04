@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"Blue-talk/internal/e2e"
 	"Blue-talk/internal/filetransfer"
 	"Blue-talk/internal/message"
 	"Blue-talk/internal/node"
@@ -85,23 +86,48 @@ func TestChunkedFileTransferRelaysAndReassemblesAtDestination(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewReceiver() error = %v", err)
 	}
+	privatePEM, publicPEM, err := e2e.GenerateKeys()
+	if err != nil {
+		t.Fatalf("GenerateKeys() error = %v", err)
+	}
+	privateKey, err := e2e.LoadPrivateKey(privatePEM)
+	if err != nil {
+		t.Fatalf("LoadPrivateKey() error = %v", err)
+	}
+	publicKey, err := e2e.LoadPublicKey(publicPEM)
+	if err != nil {
+		t.Fatalf("LoadPublicKey() error = %v", err)
+	}
 	t.Cleanup(func() {
 		if err := receiver.Close(); err != nil {
 			t.Errorf("Receiver.Close() error = %v", err)
 		}
 	})
 	saved := make(chan string, 1)
+	receivedText := make(chan string, 1)
 	nodeC, err := node.Listen("127.0.0.1:0", "node-c")
 	if err != nil {
 		t.Fatalf("Listen(node-c) error = %v", err)
 	}
 	routerC, err := NewWithQueueAndHandler("node-c", nil, func(msg message.Message) error {
+		if !e2e.IsEncrypted(msg.Payload) {
+			return errors.New("destination received an unencrypted test payload")
+		}
+		plaintext, err := e2e.Decrypt(privateKey, msg.Payload, e2e.Context{
+			ID: msg.ID, Source: msg.Source, Destination: msg.Destination,
+		})
+		if err != nil {
+			return err
+		}
+		msg.Payload = plaintext
 		handled, path, err := receiver.Handle(msg)
 		if err != nil {
 			return err
 		}
 		if handled && path != "" {
 			saved <- path
+		} else if !handled {
+			receivedText <- msg.Payload
 		}
 		return nil
 	})
@@ -139,6 +165,12 @@ func TestChunkedFileTransferRelaysAndReassemblesAtDestination(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("Next() first chunk = %v, %v; want a chunk", ok, err)
 	}
+	first.Payload, err = e2e.Encrypt(publicKey, first.Payload, e2e.Context{
+		ID: first.ID, Source: first.Source, Destination: first.Destination,
+	})
+	if err != nil {
+		t.Fatalf("Encrypt(first chunk) error = %v", err)
+	}
 	peer, _, err := node.Connect(nodeB.node.Listener.Addr().String(), first.Source, first.Destination, first.ID, first.Payload)
 	if err != nil {
 		t.Fatalf("Connect() error = %v", err)
@@ -152,6 +184,12 @@ func TestChunkedFileTransferRelaysAndReassemblesAtDestination(t *testing.T) {
 		}
 		if !ok {
 			break
+		}
+		part.Payload, err = e2e.Encrypt(publicKey, part.Payload, e2e.Context{
+			ID: part.ID, Source: part.Source, Destination: part.Destination,
+		})
+		if err != nil {
+			t.Fatalf("Encrypt(chunk %s) error = %v", part.ID, err)
 		}
 		if _, err := peer.Send(part); err != nil {
 			t.Fatalf("Send(%s) error = %v", part.ID, err)
@@ -168,6 +206,28 @@ func TestChunkedFileTransferRelaysAndReassemblesAtDestination(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("destination did not complete the relayed file transfer")
+	}
+
+	textID := "encrypted-text"
+	encryptedText, err := e2e.Encrypt(publicKey, "private message", e2e.Context{
+		ID: textID, Source: "node-a", Destination: "node-c",
+	})
+	if err != nil {
+		t.Fatalf("Encrypt(text) error = %v", err)
+	}
+	if bytes.Contains([]byte(encryptedText), []byte("private message")) {
+		t.Fatal("encrypted text payload contains the plaintext")
+	}
+	if _, err := peer.Send(message.Message{ID: textID, Payload: encryptedText}); err != nil {
+		t.Fatalf("Send(encrypted text) error = %v", err)
+	}
+	select {
+	case got := <-receivedText:
+		if got != "private message" {
+			t.Fatalf("decrypted text = %q, want private message", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("destination did not receive the decrypted text")
 	}
 }
 
@@ -427,6 +487,37 @@ func TestRouterDeliversEmptyHandshakePayload(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("router did not deliver an empty-payload handshake")
+	}
+}
+
+func TestFailedDestinationHandlerCanRetrySameMessage(t *testing.T) {
+	calls := 0
+	router, err := NewWithQueueAndHandler("node-b", nil, func(message.Message) error {
+		calls++
+		if calls == 1 {
+			return errors.New("temporary decrypt failure")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("NewWithQueueAndHandler() error = %v", err)
+	}
+	defer router.Close()
+	incoming := message.Message{
+		Type:        node.MessageType,
+		ID:          "encrypted-message",
+		Source:      "node-a",
+		Destination: "node-b",
+		TTL:         8,
+	}
+	if err := router.Handle("node-a", incoming); err == nil {
+		t.Fatal("Handle() error = nil for a failed destination handler")
+	}
+	if err := router.Handle("node-a", incoming); err != nil {
+		t.Fatalf("Handle() retry error = %v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("destination handler calls = %d, want 2 after retry", calls)
 	}
 }
 
