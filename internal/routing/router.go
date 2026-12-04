@@ -33,7 +33,7 @@ type peerRoute struct {
 // Message IDs suppress duplicates and TTL bounds routes that contain loops.
 type Router struct {
 	id      string
-	deliver func(message.Message)
+	deliver func(message.Message) error
 
 	mu       sync.Mutex
 	peers    map[string]*peerRoute
@@ -50,6 +50,17 @@ func New(id string, deliver func(message.Message)) (*Router, error) {
 }
 
 func NewWithQueue(id string, queue *storage.Queue, deliver func(message.Message)) (*Router, error) {
+	var handler func(message.Message) error
+	if deliver != nil {
+		handler = func(msg message.Message) error {
+			deliver(msg)
+			return nil
+		}
+	}
+	return NewWithQueueAndHandler(id, queue, handler)
+}
+
+func NewWithQueueAndHandler(id string, queue *storage.Queue, deliver func(message.Message) error) (*Router, error) {
 	if strings.TrimSpace(id) == "" {
 		return nil, errors.New("node ID cannot be empty")
 	}
@@ -150,7 +161,9 @@ func (r *Router) Handle(fromPeer string, incoming message.Message) error {
 func (r *Router) handleMessage(fromPeer string, incoming message.Message) error {
 	if incoming.Destination == r.id {
 		if r.deliver != nil {
-			r.deliver(incoming)
+			if err := r.deliver(incoming); err != nil {
+				return fmt.Errorf("deliver message %s: %w", incoming.ID, err)
+			}
 		}
 		return nil
 	}

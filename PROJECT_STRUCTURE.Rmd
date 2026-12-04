@@ -124,10 +124,10 @@ knitr::kable(stages)
 
 ## Current status
 
-Stage 6: persistent TCP messaging, local UDP multicast peer discovery,
-configured next-hop routing, and a durable offline queue with periodic retries
-when a next hop returns. Automatic route learning, Bluetooth, and encryption
-are not implemented yet.
+Stage 7: persistent TCP messaging, local UDP multicast peer discovery,
+configured next-hop routing, a durable offline queue with periodic retries,
+and chunked file transfer with end-to-end file integrity verification.
+End-to-end encryption, Bluetooth, and Wi-Fi transports are not implemented yet.
 
 ## Development environment
 
