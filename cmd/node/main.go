@@ -18,6 +18,7 @@ import (
 	"Blue-talk/internal/node"
 	"Blue-talk/internal/routing"
 	"Blue-talk/internal/storage"
+	"Blue-talk/internal/transport"
 )
 
 func main() {
@@ -45,9 +46,9 @@ func main() {
 
 func printUsage() {
 	fmt.Println("Usage:")
-	fmt.Println("  blue-talk listen --address <host:port> --id <node-id> [--advertise <ip:port>] [--no-discovery] [--peer <id=host:port>] [--route <destination=next-hop>] [--queue <file>] [--private-key <file>]")
-	fmt.Println("  blue-talk dial --address <host:port> --id <message-id> --source <node-id> --destination <node-id> [--payload <text>] [--count <n>] [--encrypt-to <public-key>]")
-	fmt.Println("  blue-talk send-file --address <host:port> --source <node-id> --destination <node-id> --file <path> [--encrypt-to <public-key>]")
+	fmt.Println("  blue-talk listen --address <host:port> --id <node-id> [--transport tcp|wifi] [--advertise <ip:port>] [--no-discovery] [--peer <id=host:port>] [--route <destination=next-hop>] [--queue <file>] [--private-key <file>]")
+	fmt.Println("  blue-talk dial --address <host:port> --id <message-id> --source <node-id> --destination <node-id> [--transport tcp|wifi] [--payload <text>] [--count <n>] [--encrypt-to <public-key>]")
+	fmt.Println("  blue-talk send-file --address <host:port> --source <node-id> --destination <node-id> --file <path> [--transport tcp|wifi] [--encrypt-to <public-key>]")
 	fmt.Println("  blue-talk keygen --private-key <file> [--public-key <file>]")
 	fmt.Println("  blue-talk fingerprint --public-key <file>")
 }
@@ -77,6 +78,7 @@ func (r *routeFlags) Set(value string) error {
 func runListen(args []string) {
 	fs := flag.NewFlagSet("listen", flag.ExitOnError)
 	address := fs.String("address", "127.0.0.1:7000", "TCP address to listen on")
+	transportName := fs.String("transport", "tcp", "connection transport: tcp or wifi (TCP over a Wi-Fi IP network)")
 	id := fs.String("id", "node-a", "node ID")
 	advertise := fs.String("advertise", "", "TCP address to advertise to discovered peers")
 	noDiscovery := fs.Bool("no-discovery", false, "disable UDP peer discovery")
@@ -89,7 +91,11 @@ func runListen(args []string) {
 	fs.Var(&routes, "route", "next hop in destination=peer-id format; repeat for multiple routes")
 	fs.Parse(args)
 
-	var err error
+	network, err := transport.Select(*transportName)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
 	var privateKey *ecdh.PrivateKey
 	if *privateKeyPath != "" {
 		privateKey, err = e2e.LoadPrivateKeyFile(*privateKeyPath)
@@ -99,7 +105,7 @@ func runListen(args []string) {
 		}
 	}
 
-	n, err := node.Listen(*address, *id)
+	n, err := node.ListenWithTransport(network, *address, *id)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -125,7 +131,7 @@ func runListen(args []string) {
 		os.Exit(1)
 	}
 	defer fileReceiver.Close()
-	router, err := routing.NewWithQueueAndHandler(n.ID, queue, func(incoming message.Message) error {
+	router, err := routing.NewWithTransportAndQueueAndHandler(n.ID, network, queue, func(incoming message.Message) error {
 		if e2e.IsEncrypted(incoming.Payload) {
 			if privateKey == nil {
 				return fmt.Errorf("message %s is encrypted; restart this node with --private-key", incoming.ID)
@@ -266,6 +272,7 @@ func runListen(args []string) {
 func runSendFile(args []string) {
 	fs := flag.NewFlagSet("send-file", flag.ExitOnError)
 	address := fs.String("address", "127.0.0.1:7000", "TCP address of the next hop")
+	transportName := fs.String("transport", "tcp", "connection transport: tcp or wifi (TCP over a Wi-Fi IP network)")
 	source := fs.String("source", "node-a", "source node ID")
 	destination := fs.String("destination", "", "destination node ID")
 	path := fs.String("file", "", "file to send")
@@ -273,6 +280,11 @@ func runSendFile(args []string) {
 	fs.Parse(args)
 	if *destination == "" || *path == "" {
 		fmt.Fprintln(os.Stderr, "--destination and --file are required")
+		os.Exit(2)
+	}
+	network, err := transport.Select(*transportName)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
 
@@ -306,7 +318,7 @@ func runSendFile(args []string) {
 		}
 	}
 
-	peer, ack, err := node.Connect(*address, *source, *destination, first.ID, first.Payload)
+	peer, ack, err := node.ConnectWithTransport(network, *address, *source, *destination, first.ID, first.Payload)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -344,6 +356,7 @@ func runSendFile(args []string) {
 func runDial(args []string) {
 	fs := flag.NewFlagSet("dial", flag.ExitOnError)
 	address := fs.String("address", "127.0.0.1:7000", "TCP address to dial")
+	transportName := fs.String("transport", "tcp", "connection transport: tcp or wifi (TCP over a Wi-Fi IP network)")
 	id := fs.String("id", "hello-1", "message ID")
 	source := fs.String("source", "node-b", "source node ID")
 	destination := fs.String("destination", "node-a", "destination node ID")
@@ -353,6 +366,11 @@ func runDial(args []string) {
 	fs.Parse(args)
 	if *count < 1 {
 		fmt.Fprintln(os.Stderr, "--count must be at least 1")
+		os.Exit(2)
+	}
+	network, err := transport.Select(*transportName)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
 	publicKey, err := loadRecipientPublicKey(*encryptTo)
@@ -371,7 +389,7 @@ func runDial(args []string) {
 		}
 	}
 
-	peer, ack, err := node.Connect(*address, *source, *destination, *id, firstPayload)
+	peer, ack, err := node.ConnectWithTransport(network, *address, *source, *destination, *id, firstPayload)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

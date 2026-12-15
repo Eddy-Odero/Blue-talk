@@ -15,6 +15,7 @@ import (
 	"Blue-talk/internal/message"
 	"Blue-talk/internal/node"
 	"Blue-talk/internal/storage"
+	"Blue-talk/internal/transport"
 )
 
 func TestMessageRelaysAcrossThreeNodesAndSuppressesDuplicates(t *testing.T) {
@@ -333,6 +334,90 @@ func TestOfflineMessagePersistsAndForwardsWhenPeerReturns(t *testing.T) {
 	}
 	if got := reopenedQueue.Pending(); len(got) != 0 {
 		t.Fatalf("queue after successful delivery = %+v, want empty", got)
+	}
+}
+
+func TestRouterForwardsThroughSelectedWiFiTransport(t *testing.T) {
+	network, err := transport.Select("wifi")
+	if err != nil {
+		t.Fatalf("Select(wifi) error = %v", err)
+	}
+	destination, err := node.ListenWithTransport(network, "127.0.0.1:0", "node-c")
+	if err != nil {
+		t.Fatalf("ListenWithTransport() error = %v", err)
+	}
+	delivered := make(chan message.Message, 1)
+	destinationRouter, err := NewWithTransportAndQueueAndHandler("node-c", network, nil, func(msg message.Message) error {
+		delivered <- msg
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("NewWithTransportAndQueueAndHandler(destination) error = %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	serveDone := make(chan error, 1)
+	go func() {
+		serveDone <- destination.ServeFrom(ctx, func(fromPeer string, msg message.Message) error {
+			return destinationRouter.Handle(fromPeer, msg)
+		})
+	}()
+	defer func() {
+		cancel()
+		_ = destinationRouter.Close()
+		_ = destination.Close()
+		select {
+		case err := <-serveDone:
+			if err != nil {
+				t.Errorf("ServeFrom() error = %v", err)
+			}
+		case <-time.After(time.Second):
+			t.Error("destination server did not stop")
+		}
+	}()
+
+	relayNode, err := node.ListenWithTransport(network, "127.0.0.1:0", "node-b")
+	if err != nil {
+		t.Fatalf("ListenWithTransport(relay) error = %v", err)
+	}
+	relay, err := NewWithTransportAndQueueAndHandler("node-b", network, nil, nil)
+	if err != nil {
+		t.Fatalf("NewWithTransportAndQueueAndHandler(relay) error = %v", err)
+	}
+	relayCtx, relayCancel := context.WithCancel(context.Background())
+	relayDone := make(chan error, 1)
+	go func() {
+		relayDone <- relayNode.ServeFrom(relayCtx, func(fromPeer string, msg message.Message) error {
+			return relay.Handle(fromPeer, msg)
+		})
+	}()
+	defer func() {
+		relayCancel()
+		_ = relay.Close()
+		_ = relayNode.Close()
+		select {
+		case err := <-relayDone:
+			if err != nil {
+				t.Errorf("relay ServeFrom() error = %v", err)
+			}
+		case <-time.After(time.Second):
+			t.Error("relay server did not stop")
+		}
+	}()
+	if err := relay.AddPeer("node-c", destination.Listener.Addr().String()); err != nil {
+		t.Fatalf("AddPeer() error = %v", err)
+	}
+	client, _, err := node.ConnectWithTransport(network, relayNode.Listener.Addr().String(), "node-a", "node-c", "wifi-test", "test Wi-Fi path")
+	if err != nil {
+		t.Fatalf("ConnectWithTransport() error = %v", err)
+	}
+	defer client.Close()
+	select {
+	case got := <-delivered:
+		if got.ID != "wifi-test" || got.TTL != 7 {
+			t.Fatalf("forwarded message = %+v, want wifi-test with TTL 7", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("router did not forward through the selected Wi-Fi transport")
 	}
 }
 

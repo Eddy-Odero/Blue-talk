@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"Blue-talk/internal/message"
+	"Blue-talk/internal/transport"
 )
 
 func TestTCPHandshake(t *testing.T) {
@@ -44,6 +45,53 @@ func TestTCPHandshake(t *testing.T) {
 	}
 	if accepted.incomingID != "hello-1" {
 		t.Fatalf("incoming message ID = %q, want hello-1", accepted.incomingID)
+	}
+}
+
+func TestWiFiTransportExchangesMessageOverIP(t *testing.T) {
+	network, err := transport.Select("wifi")
+	if err != nil {
+		t.Fatalf("Select(wifi) error = %v", err)
+	}
+	n, err := ListenWithTransport(network, "127.0.0.1:0", "node-a")
+	if err != nil {
+		t.Fatalf("ListenWithTransport() error = %v", err)
+	}
+	defer n.Close()
+
+	received := make(chan message.Message, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- n.Serve(ctx, func(msg message.Message) {
+			received <- msg
+		})
+	}()
+	defer func() {
+		cancel()
+		_ = n.Close()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("Serve() error = %v", err)
+			}
+		case <-time.After(time.Second):
+			t.Error("Serve() did not stop")
+		}
+	}()
+
+	peer, _, err := ConnectWithTransport(network, n.Listener.Addr().String(), "node-b", "node-a", "wifi-hello", "wifi over TCP")
+	if err != nil {
+		t.Fatalf("ConnectWithTransport() error = %v", err)
+	}
+	defer peer.Close()
+	select {
+	case got := <-received:
+		if got.ID != "wifi-hello" || got.Payload != "wifi over TCP" {
+			t.Fatalf("received message = %+v, want wifi-hello over TCP", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("server did not receive Wi-Fi IP transport message")
 	}
 }
 

@@ -19,10 +19,10 @@ that isn't directly reachable, similar in spirit to a mesh network.
 
 ## Status
 
-Stage 8 foundation: persistent TCP messaging, local UDP peer discovery,
-configured next-hop routing, durable offline message queues, chunked file
-transfer with SHA-256 integrity verification, and recipient-key-based
-end-to-end payload encryption. Bluetooth/Wi-Fi transports are not implemented.
+Stage 9 foundation: the TCP transport is selectable through a transport
+interface and runs over Wi-Fi/LAN IP networks; the same routing, store-and-
+forward, file-transfer, and encryption features work over that link. Bluetooth
+transport is not implemented yet.
 
 See `PROJECT_STRUCTURE.Rmd` for the full technical breakdown, stack, and
 development roadmap.
@@ -162,6 +162,26 @@ destination, and TTL remain visible to relays. Because the recipient uses a
 long-term private key, its compromise can expose previously recorded
 ciphertexts. Do not treat this as a replacement for a reviewed secure
 messaging protocol.
+
+### Wi-Fi / LAN transport
+
+The `wifi` transport uses the operating system's TCP/IP stack over the
+selected network interface; it does not create a Wi-Fi Direct group or manage
+radio connections. Put both devices on a reachable Wi-Fi/LAN, bind the
+listener to `0.0.0.0`, and connect to its Wi-Fi IPv4 address:
+
+```bash
+go run ./cmd/node listen --transport wifi --address 0.0.0.0:7001 --id node-b --no-discovery
+go run ./cmd/node dial --transport wifi --address <LISTENER_WIFI_IP>:7001 --id wifi-hello --source node-a --destination node-b --payload "Hello over Wi-Fi"
+```
+
+The same flag is available on `send-file` and the listener's configured
+next-hop connections use the selected transport. The default `tcp` transport
+is unchanged. LAN firewalls must permit the selected TCP port. `tcp` and
+`wifi` currently use the same TCP transport adapter, which keeps protocol
+handling centralized while distinguishing the expected network path in the
+CLI. Bluetooth hardware and BLE GATT transport remain future work; the current
+stream-oriented adapter does not claim to implement Bluetooth.
 
 ## License
 
