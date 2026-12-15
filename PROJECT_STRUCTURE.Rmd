@@ -42,7 +42,7 @@ blue-talk/
 │   │   └── message.go       # Message struct + encode/decode
 │   ├── discovery/           # UDP multicast peer announcements
 │   ├── routing/             # next-hop routing, hop limits, deduplication
-│   ├── transport/           # (later) Bluetooth / Wi-Fi transports
+│   ├── transport/           # TCP stream adapter for LAN / Wi-Fi IP
 │   ├── crypto/              # (later) TLS + public-key encryption
 │   └── storage/             # durable offline message queue; SQLite later
 └── web/                      # frontend (tech stack TBD)
@@ -56,6 +56,7 @@ blue-talk/
 | Node runtime      | Go application                   | Every device becomes a node            |
 | Messaging         | TCP (initial)                    | Easy to understand and debug           |
 | Discovery         | UDP multicast (initial)           | Find nearby nodes                      |
+| Transport         | TCP over Wi-Fi / LAN IP           | Reuse the OS network stack              |
 | Mesh routing      | Configured next-hop table        | Target messages without flooding       |
 | Bluetooth         | BLE                              | Nearby-device communication            |
 | Local networking  | Wi-Fi / Wi-Fi Direct              | Faster communication                   |
@@ -124,15 +125,16 @@ knitr::kable(stages)
 
 ## Current status
 
-Stage 8 foundation: persistent TCP messaging, local UDP multicast peer
-discovery, configured next-hop routing, a durable offline queue with periodic
-retries, chunked file transfer with SHA-256 integrity verification, and
-recipient-key-based end-to-end payload encryption. Bluetooth and Wi-Fi
-transports are not implemented yet. The initial encryption does not
-authenticate senders; public keys require out-of-band fingerprint verification.
+Stage 9 foundation: a selectable TCP transport adapter carries messaging over
+Wi-Fi/LAN IP networks while preserving routing, durable queues, chunked file
+transfer, and payload encryption. The `wifi` CLI option selects TCP/IP on the
+device's Wi-Fi network; it does not configure Wi-Fi Direct or radio hardware.
+Bluetooth/BLE GATT integration remains future work. The initial encryption
+does not authenticate senders; public keys require out-of-band fingerprint
+verification.
 
 ## Development environment
 
 - Windows PC: VS Code, Go, Git, Docker Desktop, WSL2/Ubuntu
 - Ubuntu Server: reserved for the eventual supernode role
-- No special hardware required for the current stage — everything runs over local TCP/UDP
+- Wi-Fi/LAN IP support uses local TCP/UDP; Bluetooth support requires future BLE integration

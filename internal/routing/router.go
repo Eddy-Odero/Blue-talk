@@ -14,6 +14,7 @@ import (
 	"Blue-talk/internal/message"
 	"Blue-talk/internal/node"
 	"Blue-talk/internal/storage"
+	"Blue-talk/internal/transport"
 )
 
 const (
@@ -35,14 +36,15 @@ type Router struct {
 	id      string
 	deliver func(message.Message) error
 
-	mu       sync.Mutex
-	peers    map[string]*peerRoute
-	routes   map[string]string
-	seen     map[string]time.Time
-	queue    *storage.Queue
-	flushMu  sync.Mutex
-	sequence atomic.Uint64
-	closed   bool
+	mu        sync.Mutex
+	peers     map[string]*peerRoute
+	routes    map[string]string
+	seen      map[string]time.Time
+	queue     *storage.Queue
+	transport transport.Transport
+	flushMu   sync.Mutex
+	sequence  atomic.Uint64
+	closed    bool
 }
 
 func New(id string, deliver func(message.Message)) (*Router, error) {
@@ -61,16 +63,24 @@ func NewWithQueue(id string, queue *storage.Queue, deliver func(message.Message)
 }
 
 func NewWithQueueAndHandler(id string, queue *storage.Queue, deliver func(message.Message) error) (*Router, error) {
+	return NewWithTransportAndQueueAndHandler(id, transport.TCP{}, queue, deliver)
+}
+
+func NewWithTransportAndQueueAndHandler(id string, network transport.Transport, queue *storage.Queue, deliver func(message.Message) error) (*Router, error) {
 	if strings.TrimSpace(id) == "" {
 		return nil, errors.New("node ID cannot be empty")
 	}
+	if network == nil {
+		return nil, errors.New("transport cannot be nil")
+	}
 	router := &Router{
-		id:      id,
-		deliver: deliver,
-		peers:   make(map[string]*peerRoute),
-		routes:  make(map[string]string),
-		seen:    make(map[string]time.Time),
-		queue:   queue,
+		id:        id,
+		deliver:   deliver,
+		peers:     make(map[string]*peerRoute),
+		routes:    make(map[string]string),
+		seen:      make(map[string]time.Time),
+		queue:     queue,
+		transport: network,
 	}
 	if queue != nil {
 		now := time.Now()
@@ -352,7 +362,7 @@ func (r *Router) connection(id string, route *peerRoute) (*node.Peer, error) {
 	}
 
 	handshakeID := fmt.Sprintf("%s%s-%d", relayHandshakeID, r.id, r.sequence.Add(1))
-	peer, _, err := node.Connect(current.address, r.id, id, handshakeID, "")
+	peer, _, err := node.ConnectWithTransport(r.transport, current.address, r.id, id, handshakeID, "")
 	if err != nil {
 		return nil, err
 	}

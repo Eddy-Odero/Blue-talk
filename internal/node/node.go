@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"Blue-talk/internal/message"
+	"Blue-talk/internal/transport"
 )
 
 const (
@@ -24,9 +25,16 @@ type Node struct {
 }
 
 func Listen(address, id string) (*Node, error) {
-	listener, err := net.Listen("tcp", address)
+	return ListenWithTransport(transport.TCP{}, address, id)
+}
+
+func ListenWithTransport(network transport.Transport, address, id string) (*Node, error) {
+	if network == nil {
+		return nil, errors.New("transport cannot be nil")
+	}
+	listener, err := network.Listen(address)
 	if err != nil {
-		return nil, fmt.Errorf("listen on %s: %w", address, err)
+		return nil, fmt.Errorf("listen on %s using %s transport: %w", address, network.Name(), err)
 	}
 
 	return &Node{ID: id, Listener: listener}, nil
@@ -188,9 +196,16 @@ type Peer struct {
 
 // Connect opens a persistent peer connection and performs the existing handshake.
 func Connect(address, source, destination, id, payload string) (*Peer, message.Message, error) {
-	conn, err := net.DialTimeout("tcp", address, 10*time.Second)
+	return ConnectWithTransport(transport.TCP{}, address, source, destination, id, payload)
+}
+
+func ConnectWithTransport(network transport.Transport, address, source, destination, id, payload string) (*Peer, message.Message, error) {
+	if network == nil {
+		return nil, message.Message{}, errors.New("transport cannot be nil")
+	}
+	conn, err := network.Dial(address, 10*time.Second)
 	if err != nil {
-		return nil, message.Message{}, fmt.Errorf("dial %s: %w", address, err)
+		return nil, message.Message{}, fmt.Errorf("dial %s using %s transport: %w", address, network.Name(), err)
 	}
 	peer := &Peer{
 		conn:        conn,
@@ -264,9 +279,16 @@ func (p *Peer) Close() error {
 }
 
 func Dial(address, source, destination, id, payload string) (message.Message, error) {
-	conn, err := net.DialTimeout("tcp", address, 10*time.Second)
+	return DialWithTransport(transport.TCP{}, address, source, destination, id, payload)
+}
+
+func DialWithTransport(network transport.Transport, address, source, destination, id, payload string) (message.Message, error) {
+	if network == nil {
+		return message.Message{}, errors.New("transport cannot be nil")
+	}
+	conn, err := network.Dial(address, 10*time.Second)
 	if err != nil {
-		return message.Message{}, fmt.Errorf("dial %s: %w", address, err)
+		return message.Message{}, fmt.Errorf("dial %s using %s transport: %w", address, network.Name(), err)
 	}
 	defer conn.Close()
 
