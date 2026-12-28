@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"Blue-talk/internal/discovery"
@@ -90,6 +91,19 @@ func runListen(args []string) {
 	var routes routeFlags
 	fs.Var(&routes, "route", "next hop in destination=peer-id format; repeat for multiple routes")
 	fs.Parse(args)
+
+	configuredPeers, err := flagValuesFromEnv("BLUETALK_PEERS")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	peers = append(peers, configuredPeers...)
+	configuredRoutes, err := flagValuesFromEnv("BLUETALK_ROUTES")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	routes = append(routes, configuredRoutes...)
 
 	network, err := transport.Select(*transportName)
 	if err != nil {
@@ -188,7 +202,7 @@ func runListen(args []string) {
 		}
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	fmt.Printf("Listening on %s as %s (Ctrl+C to stop)\n", n.Listener.Addr(), n.ID)
 
@@ -239,6 +253,10 @@ func runListen(args []string) {
 				fmt.Fprintln(os.Stderr, err)
 				os.Exit(1)
 			}
+			if err := <-serveErrors; err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
 		case <-discoveryService.Done():
 			if err := discoveryService.Err(); err != nil {
 				stop()
@@ -259,6 +277,10 @@ func runListen(args []string) {
 		}
 	case err := <-retryDone:
 		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		if err := <-serveErrors; err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -520,4 +542,20 @@ func writeNewFile(path string, data []byte, mode os.FileMode) error {
 		return fmt.Errorf("close key file %s: %w", path, err)
 	}
 	return nil
+}
+
+func flagValuesFromEnv(name string) ([]string, error) {
+	value := strings.TrimSpace(os.Getenv(name))
+	if value == "" {
+		return nil, nil
+	}
+	var values []string
+	for _, entry := range strings.Split(value, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			return nil, fmt.Errorf("%s contains an empty entry", name)
+		}
+		values = append(values, entry)
+	}
+	return values, nil
 }

@@ -1,0 +1,39 @@
+services:
+  supernode:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: blue-talk:stage10
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 15s
+    command:
+      - listen
+      - --transport
+      - wifi
+      - --address
+      - 0.0.0.0:7000
+      - --id
+      - ${BLUETALK_NODE_ID:-supernode}
+      - --no-discovery
+      - --queue
+      - /data/queue.json
+      - --files-dir
+      - /data/received
+    environment:
+      BLUETALK_PEERS: ${BLUETALK_PEERS:-}
+      BLUETALK_ROUTES: ${BLUETALK_ROUTES:-}
+    ports:
+      - "${BLUETALK_PORT:-7000}:7000/tcp"
+    volumes:
+      - blue-talk-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  blue-talk-data:

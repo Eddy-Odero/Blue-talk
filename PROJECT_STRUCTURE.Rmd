@@ -125,13 +125,13 @@ knitr::kable(stages)
 
 ## Current status
 
-Stage 9 foundation: a selectable TCP transport adapter carries messaging over
-Wi-Fi/LAN IP networks while preserving routing, durable queues, chunked file
-transfer, and payload encryption. The `wifi` CLI option selects TCP/IP on the
-device's Wi-Fi network; it does not configure Wi-Fi Direct or radio hardware.
-Bluetooth/BLE GATT integration remains future work. The initial encryption
-does not authenticate senders; public keys require out-of-band fingerprint
-verification.
+Stage 10 foundation: a Docker Compose deployment packages the node as an
+Ubuntu-hosted supernode with persistent queue/file storage, configured peers
+and routes, and a hardened non-root runtime. Stage 9's selectable `wifi`
+transport uses TCP/IP on the device's Wi-Fi network; it does not configure
+Wi-Fi Direct or radio hardware. Bluetooth/BLE GATT integration remains future
+work. The initial encryption does not authenticate senders; public keys
+require out-of-band fingerprint verification.
 
 ## Development environment
 

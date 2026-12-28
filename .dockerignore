@@ -1,0 +1,11 @@
+.git
+.gitignore
+*.key
+*.key.pub
+keys/
+received/
+received-*/
+data/
+*.bin
+*.exe
+*.test
