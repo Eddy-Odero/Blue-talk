@@ -29,8 +29,9 @@ development roadmap.
 
 ## Requirements (current stage)
 
-- Go (version TBD — will pin once the module is initialized)
-- No external hardware required yet — development happens over local TCP/UDP
+- Go 1.24.5 for local builds
+- Docker Engine and Docker Compose plugin for the Ubuntu supernode deployment
+- Wi-Fi/LAN IP for network tests; Bluetooth hardware is not supported yet
 
 ## Getting started
 
@@ -182,6 +183,42 @@ is unchanged. LAN firewalls must permit the selected TCP port. `tcp` and
 handling centralized while distinguishing the expected network path in the
 CLI. Bluetooth hardware and BLE GATT transport remain future work; the current
 stream-oriented adapter does not claim to implement Bluetooth.
+
+### Stage 10: Docker supernode on Ubuntu
+
+On an Ubuntu host with Docker Engine and the Docker Compose plugin installed,
+clone the repository and check out the desired release/branch. Create a
+`.env` file next to `docker-compose.yml`:
+
+```dotenv
+BLUETALK_NODE_ID=supernode
+BLUETALK_PORT=7000
+BLUETALK_PEERS=node-c=192.168.1.50:7003
+BLUETALK_ROUTES=remote-node=node-c
+```
+
+`BLUETALK_PEERS` and `BLUETALK_ROUTES` are optional comma-separated lists
+matching the CLI `--peer id=host:port` and `--route destination=next-hop`
+formats. Addresses must be reachable from the Ubuntu host/container network.
+The container disables multicast discovery and uses these configured links.
+Start the service with:
+
+```bash
+docker compose up --build -d
+docker compose logs -f supernode
+```
+
+The node listens on TCP port 7000 (or `BLUETALK_PORT`) and keeps its durable
+queue and received files in the named `blue-talk-data` volume. Inspect or back
+up that volume with standard Docker volume tools. Stop it with
+`docker compose down`; the named volume remains. Use `docker compose down -v`
+only when you intentionally want to permanently delete the stored queue and
+received files. The image runs as a non-root user with a read-only root
+filesystem and drops Linux capabilities.
+
+This packages the existing Go node as a networked supernode; it does not add
+centralized routing discovery, a database, or Bluetooth. Store-and-forward
+still depends on configured routes and neighbors.
 
 ## License
 
