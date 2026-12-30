@@ -35,6 +35,8 @@ func main() {
 		runDial(os.Args[2:])
 	case "send-file":
 		runSendFile(os.Args[2:])
+	case "scan":
+		runBLEScan(os.Args[2:])
 	case "keygen":
 		runKeygen(os.Args[2:])
 	case "fingerprint":
@@ -47,9 +49,10 @@ func main() {
 
 func printUsage() {
 	fmt.Println("Usage:")
-	fmt.Println("  blue-talk listen --address <host:port> --id <node-id> [--transport tcp|wifi] [--advertise <ip:port>] [--no-discovery] [--peer <id=host:port>] [--route <destination=next-hop>] [--queue <file>] [--private-key <file>]")
-	fmt.Println("  blue-talk dial --address <host:port> --id <message-id> --source <node-id> --destination <node-id> [--transport tcp|wifi] [--payload <text>] [--count <n>] [--encrypt-to <public-key>]")
-	fmt.Println("  blue-talk send-file --address <host:port> --source <node-id> --destination <node-id> --file <path> [--transport tcp|wifi] [--encrypt-to <public-key>]")
+	fmt.Println("  blue-talk listen [--address <host:port|BLE-name>] --id <node-id> [--transport tcp|wifi|ble] [--advertise <ip:port>] [--no-discovery] [--peer <id=transport-address>] [--route <destination=next-hop>] [--queue <file>] [--private-key <file>]")
+	fmt.Println("  blue-talk dial --address <host:port|BLE-MAC> --id <message-id> --source <node-id> --destination <node-id> [--transport tcp|wifi|ble] [--payload <text>] [--count <n>] [--encrypt-to <public-key>]")
+	fmt.Println("  blue-talk send-file --address <host:port|BLE-MAC> --source <node-id> --destination <node-id> --file <path> [--transport tcp|wifi|ble] [--encrypt-to <public-key>]")
+	fmt.Println("  blue-talk scan [--transport ble] [--timeout 10s]")
 	fmt.Println("  blue-talk keygen --private-key <file> [--public-key <file>]")
 	fmt.Println("  blue-talk fingerprint --public-key <file>")
 }
@@ -78,8 +81,8 @@ func (r *routeFlags) Set(value string) error {
 
 func runListen(args []string) {
 	fs := flag.NewFlagSet("listen", flag.ExitOnError)
-	address := fs.String("address", "127.0.0.1:7000", "TCP address to listen on")
-	transportName := fs.String("transport", "tcp", "connection transport: tcp or wifi (TCP over a Wi-Fi IP network)")
+	address := fs.String("address", "", "TCP listen address or BLE advertising name (up to 8 characters)")
+	transportName := fs.String("transport", "tcp", "connection transport: tcp, wifi (TCP over Wi-Fi), or ble")
 	id := fs.String("id", "node-a", "node ID")
 	advertise := fs.String("advertise", "", "TCP address to advertise to discovered peers")
 	noDiscovery := fs.Bool("no-discovery", false, "disable UDP peer discovery")
@@ -87,7 +90,7 @@ func runListen(args []string) {
 	filesDir := fs.String("files-dir", "received", "directory for completed incoming files")
 	privateKeyPath := fs.String("private-key", "", "X25519 private key for decrypting end-to-end encrypted messages")
 	var peers peerFlags
-	fs.Var(&peers, "peer", "configured neighbor in id=host:port format; repeat for multiple peers")
+	fs.Var(&peers, "peer", "configured neighbor in id=transport-address format; repeat for multiple peers")
 	var routes routeFlags
 	fs.Var(&routes, "route", "next hop in destination=peer-id format; repeat for multiple routes")
 	fs.Parse(args)
@@ -109,6 +112,13 @@ func runListen(args []string) {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
+	}
+	if *address == "" {
+		if network.Name() == "ble" {
+			*address = *id
+		} else {
+			*address = "127.0.0.1:7000"
+		}
 	}
 	var privateKey *ecdh.PrivateKey
 	if *privateKeyPath != "" {
@@ -180,7 +190,7 @@ func runListen(args []string) {
 	defer router.Close()
 	fmt.Printf("Offline message queue: %s (%d pending)\n", queuePath, queue.Len())
 	for _, peerSpec := range peers {
-		peerID, peerAddress, err := routing.ParsePeer(peerSpec)
+		peerID, peerAddress, err := routing.ParsePeerWithTransport(peerSpec, network)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(2)
@@ -207,7 +217,11 @@ func runListen(args []string) {
 	fmt.Printf("Listening on %s as %s (Ctrl+C to stop)\n", n.Listener.Addr(), n.ID)
 
 	var discoveryService *discovery.Service
-	if !*noDiscovery {
+	discoveryEnabled := !*noDiscovery && network.Name() != "ble"
+	if !*noDiscovery && network.Name() == "ble" {
+		fmt.Println("BLE transport uses BLE scanning; UDP discovery is disabled.")
+	}
+	if discoveryEnabled {
 		advertiseAddress, err := discovery.AdvertiseAddress(n.Listener.Addr(), *advertise)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -293,8 +307,8 @@ func runListen(args []string) {
 
 func runSendFile(args []string) {
 	fs := flag.NewFlagSet("send-file", flag.ExitOnError)
-	address := fs.String("address", "127.0.0.1:7000", "TCP address of the next hop")
-	transportName := fs.String("transport", "tcp", "connection transport: tcp or wifi (TCP over a Wi-Fi IP network)")
+	address := fs.String("address", "", "TCP address or BLE MAC address of the next hop")
+	transportName := fs.String("transport", "tcp", "connection transport: tcp, wifi (TCP over Wi-Fi), or ble")
 	source := fs.String("source", "node-a", "source node ID")
 	destination := fs.String("destination", "", "destination node ID")
 	path := fs.String("file", "", "file to send")
@@ -308,6 +322,13 @@ func runSendFile(args []string) {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
+	}
+	if *address == "" {
+		if network.Name() == "ble" {
+			fmt.Fprintln(os.Stderr, "--address is required for BLE transport")
+			os.Exit(2)
+		}
+		*address = "127.0.0.1:7000"
 	}
 
 	sender, err := filetransfer.NewSender(*path, *source, *destination)
@@ -375,10 +396,40 @@ func runSendFile(args []string) {
 	fmt.Println("File transfer sent.")
 }
 
+func runBLEScan(args []string) {
+	fs := flag.NewFlagSet("scan", flag.ExitOnError)
+	transportName := fs.String("transport", "ble", "peer discovery transport (ble)")
+	timeout := fs.Duration("timeout", 10*time.Second, "how long to scan for BLE peers")
+	fs.Parse(args)
+
+	network, err := transport.Select(*transportName)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	ble, ok := network.(transport.BLE)
+	if !ok {
+		fmt.Fprintln(os.Stderr, "scan currently supports only the BLE transport")
+		os.Exit(2)
+	}
+	peers, err := ble.Scan(*timeout)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if len(peers) == 0 {
+		fmt.Println("No Blue-talk BLE peers found.")
+		return
+	}
+	for _, peer := range peers {
+		fmt.Printf("%s %s (RSSI %d dBm)\n", peer.Name, peer.Address, peer.RSSI)
+	}
+}
+
 func runDial(args []string) {
 	fs := flag.NewFlagSet("dial", flag.ExitOnError)
-	address := fs.String("address", "127.0.0.1:7000", "TCP address to dial")
-	transportName := fs.String("transport", "tcp", "connection transport: tcp or wifi (TCP over a Wi-Fi IP network)")
+	address := fs.String("address", "", "TCP address or BLE MAC address to dial")
+	transportName := fs.String("transport", "tcp", "connection transport: tcp, wifi (TCP over Wi-Fi), or ble")
 	id := fs.String("id", "hello-1", "message ID")
 	source := fs.String("source", "node-b", "source node ID")
 	destination := fs.String("destination", "node-a", "destination node ID")
@@ -394,6 +445,13 @@ func runDial(args []string) {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
+	}
+	if *address == "" {
+		if network.Name() == "ble" {
+			fmt.Fprintln(os.Stderr, "--address is required for BLE transport")
+			os.Exit(2)
+		}
+		*address = "127.0.0.1:7000"
 	}
 	publicKey, err := loadRecipientPublicKey(*encryptTo)
 	if err != nil {
