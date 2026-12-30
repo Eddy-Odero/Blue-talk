@@ -220,6 +220,39 @@ This packages the existing Go node as a networked supernode; it does not add
 centralized routing discovery, a database, or Bluetooth. Store-and-forward
 still depends on configured routes and neighbors.
 
+#### Isolated diamond topology test
+
+The optional `docker-compose.diamond.yml` starts five nodes on five isolated
+link networks. Only node A is published to the host on `127.0.0.1:7001`.
+Start the topology:
+
+```bash
+docker compose -f docker-compose.diamond.yml up --build -d
+docker compose -f docker-compose.diamond.yml logs -f d
+```
+
+In another terminal, send a message through A, B, and C to D:
+
+```bash
+go run ./cmd/node dial --address 127.0.0.1:7001 --id diamond-1 --source alice --destination D --payload "hello through the diamond"
+```
+
+D should log the delivered message. To verify store-and-forward, stop C and
+send another message; B's route to D explicitly uses C, so B should queue it
+rather than selecting E as an alternate. Start C again and allow the retry
+worker (up to five seconds) to deliver the queued message:
+
+```bash
+docker compose -f docker-compose.diamond.yml stop c
+go run ./cmd/node dial --address 127.0.0.1:7001 --id diamond-offline-1 --source alice --destination D --payload "queued while C is offline"
+docker compose -f docker-compose.diamond.yml start c
+docker compose -f docker-compose.diamond.yml logs -f d
+```
+
+Tear down the test while retaining its queues and received files with
+`docker compose -f docker-compose.diamond.yml down`. Use `down -v` only when
+you intend to remove the test volumes and their data.
+
 ## License
 
 TBD
