@@ -129,12 +129,14 @@ Stage 10 foundation: a Docker Compose deployment packages the node as an
 Ubuntu-hosted supernode with persistent queue/file storage, configured peers
 and routes, and a hardened non-root runtime. Stage 9's selectable `wifi`
 transport uses TCP/IP on the device's Wi-Fi network; it does not configure
-Wi-Fi Direct or radio hardware. Bluetooth/BLE GATT integration remains future
-work. The initial encryption does not authenticate senders; public keys
-require out-of-band fingerprint verification.
+Wi-Fi Direct. BLE GATT transport is implemented for Windows and Linux, but
+physical multi-device interoperability still needs testing on target adapters
+and operating systems. Docker Compose remains TCP/IP-based and does not pass
+through host BLE adapters. The initial encryption does not authenticate
+senders; public keys require out-of-band fingerprint verification.
 
 ## Development environment
 
 - Windows PC: VS Code, Go, Git, Docker Desktop, WSL2/Ubuntu
 - Ubuntu Server: reserved for the eventual supernode role
-- Wi-Fi/LAN IP support uses local TCP/UDP; Bluetooth support requires future BLE integration
+- Wi-Fi/LAN IP support uses local TCP/UDP; BLE tests require Bluetooth adapters
