@@ -1,0 +1,103 @@
+# Blue-talk diamond test topology (5 nodes, 5 isolated networks)
+#
+#            C
+#          /   \
+#   A --- B     D
+#          \   /
+#            E
+#
+# A can only reach B. B can reach A, C and E. D can only reach C and E.
+# No two nodes share a network unless they are drawn as neighbours above,
+# so A -> D must be relayed (A -> B -> C -> D, or via E if routing allowed it).
+#
+# Routes are static, matching the current router: B reaches D through C only.
+# Stopping C therefore queues messages at B instead of rerouting through E.
+#
+# Run:   docker compose -f docker-compose.diamond.yml up --build
+# Send:  go run ./cmd/node dial --address 127.0.0.1:7001 --id t1 --source alice --destination D --payload "hello D"
+# Watch: docker compose -f docker-compose.diamond.yml logs -f d
+# Break: docker compose -f docker-compose.diamond.yml stop c
+# Heal:  docker compose -f docker-compose.diamond.yml start c
+
+x-node: &node
+  build:
+    context: .
+    dockerfile: Dockerfile
+  image: blue-talk:stage10
+  restart: unless-stopped
+  init: true
+  stop_grace_period: 15s
+  read_only: true
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,size=16m
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+
+services:
+  a:
+    <<: *node
+    command: [listen, --transport, wifi, --address, "0.0.0.0:7000", --id, A, --no-discovery, --queue, /data/queue.json, --files-dir, /data/received]
+    environment:
+      BLUETALK_PEERS: "B=b:7000"
+      BLUETALK_ROUTES: "C=B,D=B,E=B"
+    ports:
+      - "127.0.0.1:7001:7000/tcp"
+    volumes:
+      - a-data:/data
+    networks: [net-ab]
+
+  b:
+    <<: *node
+    command: [listen, --transport, wifi, --address, "0.0.0.0:7000", --id, B, --no-discovery, --queue, /data/queue.json, --files-dir, /data/received]
+    environment:
+      BLUETALK_PEERS: "A=a:7000,C=c:7000,E=e:7000"
+      BLUETALK_ROUTES: "D=C"
+    volumes:
+      - b-data:/data
+    networks: [net-ab, net-bc, net-be]
+
+  c:
+    <<: *node
+    command: [listen, --transport, wifi, --address, "0.0.0.0:7000", --id, C, --no-discovery, --queue, /data/queue.json, --files-dir, /data/received]
+    environment:
+      BLUETALK_PEERS: "B=b:7000,D=d:7000"
+      BLUETALK_ROUTES: "A=B,E=B"
+    volumes:
+      - c-data:/data
+    networks: [net-bc, net-cd]
+
+  e:
+    <<: *node
+    command: [listen, --transport, wifi, --address, "0.0.0.0:7000", --id, E, --no-discovery, --queue, /data/queue.json, --files-dir, /data/received]
+    environment:
+      BLUETALK_PEERS: "B=b:7000,D=d:7000"
+      BLUETALK_ROUTES: "A=B,C=B"
+    volumes:
+      - e-data:/data
+    networks: [net-be, net-ed]
+
+  d:
+    <<: *node
+    command: [listen, --transport, wifi, --address, "0.0.0.0:7000", --id, D, --no-discovery, --queue, /data/queue.json, --files-dir, /data/received]
+    environment:
+      BLUETALK_PEERS: "C=c:7000,E=e:7000"
+      BLUETALK_ROUTES: "A=C,B=C"
+    volumes:
+      - d-data:/data
+    networks: [net-cd, net-ed]
+
+networks:
+  net-ab:
+  net-bc:
+  net-be:
+  net-cd:
+  net-ed:
+
+volumes:
+  a-data:
+  b-data:
+  c-data:
+  d-data:
+  e-data:
