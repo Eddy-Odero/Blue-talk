@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -91,8 +89,8 @@ func NewWithTransportAndQueueAndHandler(id string, network transport.Transport, 
 	return router, nil
 }
 
-// AddPeer registers a direct neighbor. Addresses must be
-// host:port pairs; the connection is opened only when a message is forwarded.
+// AddPeer registers a direct neighbor. The address format depends on the
+// selected transport; the connection is opened only when a message is forwarded.
 func (r *Router) AddPeer(id, address string) error {
 	if strings.TrimSpace(id) == "" {
 		return errors.New("peer ID cannot be empty")
@@ -100,7 +98,7 @@ func (r *Router) AddPeer(id, address string) error {
 	if id == r.id {
 		return errors.New("a node cannot add itself as a peer")
 	}
-	parsedID, parsedAddress, err := ParsePeer(id + "=" + address)
+	parsedID, parsedAddress, err := ParsePeerWithTransport(id+"="+address, r.transport)
 	if err != nil {
 		return err
 	}
@@ -389,23 +387,22 @@ func (r *Router) Close() error {
 }
 
 func ParsePeer(value string) (id, address string, err error) {
+	return ParsePeerWithTransport(value, transport.TCP{})
+}
+
+func ParsePeerWithTransport(value string, network transport.Transport) (id, address string, err error) {
 	id, address, ok := strings.Cut(value, "=")
 	if !ok {
-		return "", "", fmt.Errorf("peer must use id=host:port format")
+		return "", "", errors.New("peer must use id=<transport-address> format")
 	}
 	if strings.TrimSpace(id) == "" {
 		return "", "", errors.New("peer ID cannot be empty")
 	}
-	host, portText, err := net.SplitHostPort(address)
-	if err != nil {
-		return "", "", fmt.Errorf("invalid peer address %q: %w", address, err)
+	if network == nil {
+		return "", "", errors.New("transport cannot be nil")
 	}
-	if strings.TrimSpace(host) == "" {
-		return "", "", fmt.Errorf("invalid peer address %q: host cannot be empty", address)
-	}
-	port, err := strconv.Atoi(portText)
-	if err != nil || port < 1 || port > 65535 {
-		return "", "", fmt.Errorf("invalid peer port in %q", address)
+	if err := network.ValidateAddress(address); err != nil {
+		return "", "", fmt.Errorf("invalid peer address: %w", err)
 	}
 	return id, address, nil
 }

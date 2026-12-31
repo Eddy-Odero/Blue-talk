@@ -611,11 +611,25 @@ func TestParsePeer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParsePeer() error = %v", err)
 	}
+
 	if id != "node-c" || address != "192.168.1.30:7000" {
 		t.Fatalf("ParsePeer() = %q, %q", id, address)
 	}
 	if _, _, err := ParsePeer("node-c=not-an-address"); err == nil {
 		t.Fatal("ParsePeer() error = nil for invalid address")
+	}
+}
+
+func TestParsePeerWithBLETransport(t *testing.T) {
+	id, address, err := ParsePeerWithTransport("node-b=11:22:33:AA:BB:CC", transport.BLE{})
+	if err != nil {
+		t.Fatalf("ParsePeerWithTransport() error = %v", err)
+	}
+	if id != "node-b" || address != "11:22:33:AA:BB:CC" {
+		t.Fatalf("ParsePeerWithTransport() = %q, %q", id, address)
+	}
+	if _, _, err := ParsePeerWithTransport("node-b=not-a-mac", transport.BLE{}); err == nil {
+		t.Fatal("ParsePeerWithTransport() accepted an invalid BLE address")
 	}
 }
 

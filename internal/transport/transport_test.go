@@ -63,8 +63,14 @@ func TestSelectWiFiUsesIPTransport(t *testing.T) {
 			t.Fatalf("Select(%q).Name() = %q, want tcp", name, selected.Name())
 		}
 	}
-	if _, err := Select("bluetooth"); err == nil {
-		t.Fatal("Select(bluetooth) error = nil, want unsupported transport error")
+	for _, name := range []string{"ble", "bluetooth"} {
+		selected, err := Select(name)
+		if err != nil {
+			t.Fatalf("Select(%q) error = %v", name, err)
+		}
+		if selected.Name() != "ble" {
+			t.Fatalf("Select(%q).Name() = %q, want ble", name, selected.Name())
+		}
 	}
 }
 

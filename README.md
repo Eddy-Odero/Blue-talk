@@ -19,10 +19,11 @@ that isn't directly reachable, similar in spirit to a mesh network.
 
 ## Status
 
-Stage 9 foundation: the TCP transport is selectable through a transport
-interface and runs over Wi-Fi/LAN IP networks; the same routing, store-and-
-forward, file-transfer, and encryption features work over that link. Bluetooth
-transport is not implemented yet.
+Stage 9: selectable TCP/Wi-Fi and Bluetooth Low Energy (BLE) transports use the
+same routing, store-and-forward, file-transfer, and encryption features. BLE
+transport is implemented for Windows and Linux, but BLE listeners require
+adapter and driver support for peripheral advertising. Physical multi-device
+BLE interoperability still needs testing on target hardware.
 
 See `PROJECT_STRUCTURE.Rmd` for the full technical breakdown, stack, and
 development roadmap.
@@ -31,7 +32,8 @@ development roadmap.
 
 - Go 1.24.5 for local builds
 - Docker Engine and Docker Compose plugin for the Ubuntu supernode deployment
-- Wi-Fi/LAN IP for network tests; Bluetooth hardware is not supported yet
+- Wi-Fi/LAN IP for network tests; BLE adapters, including peripheral support
+  for listener devices
 
 ## Getting started
 
@@ -181,8 +183,38 @@ next-hop connections use the selected transport. The default `tcp` transport
 is unchanged. LAN firewalls must permit the selected TCP port. `tcp` and
 `wifi` currently use the same TCP transport adapter, which keeps protocol
 handling centralized while distinguishing the expected network path in the
-CLI. Bluetooth hardware and BLE GATT transport remain future work; the current
-stream-oriented adapter does not claim to implement Bluetooth.
+CLI.
+
+### Bluetooth Low Energy (BLE) transport
+
+The BLE transport uses a GATT service and exposes it as a byte stream to the
+existing node protocol. Start a listener on one device; its BLE advertising
+name defaults to the node ID and must be at most 8 printable ASCII characters:
+
+```bash
+go run ./cmd/node listen --transport ble --id node-a
+```
+
+On the other device, scan for Blue-talk peers and use the reported BLE address
+to connect:
+
+```bash
+go run ./cmd/node scan --timeout 15s
+go run ./cmd/node dial --transport ble --address <BLE_MAC> --id ble-hello --source node-b --destination node-a --payload "Hello over BLE"
+```
+
+The same `--transport ble` and BLE MAC address format work with `send-file`
+and configured `--peer node-id=<BLE_MAC>` next hops. BLE links discover peers
+through BLE advertisements, so UDP discovery is automatically disabled in BLE
+listener mode. Scanning and connecting may require the operating system's
+Bluetooth permissions; BLE addresses can rotate on some devices, so scan again
+if a saved address no longer connects. BLE has much lower throughput than
+Wi-Fi; GATT frames use the standard 20-byte ATT payload, of which 11 bytes
+carry stream data after session framing. Docker Compose
+configurations remain TCP/IP-based and do not pass through host BLE adapters.
+Some adapters support scanning and central connections but not peripheral
+advertising; in that case, `listen --transport ble` reports the platform error
+instead of starting a listener.
 
 ### Stage 10: Docker supernode on Ubuntu
 
@@ -217,8 +249,8 @@ received files. The image runs as a non-root user with a read-only root
 filesystem and drops Linux capabilities.
 
 This packages the existing Go node as a networked supernode; it does not add
-centralized routing discovery, a database, or Bluetooth. Store-and-forward
-still depends on configured routes and neighbors.
+centralized routing discovery or a database. Store-and-forward still depends
+on configured routes and neighbors.
 
 #### Isolated diamond topology test
 
